@@ -1,4 +1,4 @@
-# agent-handoff
+# BT-agent-handoff
 
 I kept hitting Claude's usage limit in the middle of a task. The agent would stop halfway through a
 change, and the next session (or Codex, when I switched to it by hand) had no idea what had already been
