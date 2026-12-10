@@ -50,6 +50,11 @@ Options:
   existing allow rules and are denied unattended). `auto` opts into Claude's automatic permission review.
   `bypassPermissions` is refused. The mode must appear in the installed `claude --help` choices; for example
   newer CLIs replaced `default` with `manual`.
+- `--quota-threshold`: used fraction of any usage window (0 to 1) at which work moves to the other provider.
+  Default `0.85`, or the `AGENT_RUNNER_QUOTA_THRESHOLD` environment variable. `1` switches only at a spent
+  window.
+- `--quota-grace`: seconds the agent gets to finish its step after the threshold (default 900).
+- `--usage-poll`: seconds between usage checks during a run (default 15).
 - `--timeout`: seconds per provider (default 3600). A timeout stops the process tree and records a blocker;
   it does not switch providers. Inspect previously detached work before retrying.
 
@@ -58,7 +63,7 @@ model-selection flags are added. The runner explicitly selects OpenAI and ChatGP
 
 Before each attempt the runner writes `started` and updates the common document. It stores stdout/stderr
 privately, updates task status atomically (retrying briefly if a sync client or editor holds the file) and
-switches once after a terminal quota error. Structured events decide first: Claude's `rate_limit` API error
+switches once after a terminal quota error (the safety net behind the usage threshold below). Structured events decide first: Claude's `rate_limit` API error
 and Codex's `usage_limit_*` codes. Text is matched only on the provider's final error (the final result, the
 final failure event, or the last stderr line when there are no events) and only for subscription phrasing
 such as "You've hit your usage limit", "5-hour limit reached", "Weekly limit reached" or "You're out of extra
@@ -66,6 +71,29 @@ usage". Transient retries, "Server is temporarily limiting requests (not your us
 limit exceeded" (for example a GitHub API limit) and assistant/tool text mentioning limits do not switch. If both quotas are exhausted, the task
 remains `waiting_for_quota` and the runner exits 75. Other failures exit 1. Owner approval/review gates stop
 the run. A successful CLI exit is not evidence that tests passed or the task is done.
+
+Usage threshold. The runner also moves work before a limit is spent. It reads each provider's reported
+usage for the 5-hour and 7-day windows:
+
+- Claude: `rate_limit_event` in `claude -p --output-format stream-json --verbose` output,
+  `rate_limit_info.unifiedWindows.<window>.utilization` (a 0-1 fraction) and `resetsAt`.
+- Codex: `token_count` events with `rate_limits.primary`/`.secondary` (`used_percent`, `window_minutes`,
+  `resets_at`) in the newest `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` files (default
+  `~/.codex`), and on `codex exec --json` stdout if a CLI version prints them there.
+- The last values seen are kept in `.agent-runs/usage.json`. A window whose reset time has passed counts as
+  unused.
+
+Before a run, a provider with a window at or above the threshold is not started, and when the weekly usage of
+both providers is known the one with more weekly headroom goes first (`--start` breaks ties and applies when
+usage is unknown). During a run the runner checks usage every `--usage-poll` seconds. At the threshold it
+writes `quota-threshold.txt` in the run directory and records the reason. The prompt tells the agent to check
+for that file after each step and, when it exists, to update the task handoff, set `waiting_for_quota` and end
+the session. After `--quota-grace` seconds the runner stops the process tree. Then the task is set to
+`waiting_for_quota` (unless the agent chose a gate such as `review`) and the other provider starts. A run that
+ends with the agent's own `waiting_for_quota` switches the same way. If both providers are over the threshold,
+no model starts and the runner exits 75. Claude reported usage once per short run in testing, so a long
+Claude run may cross the threshold without a new event; the quota-error fallback still catches that case.
+Sessions started by hand are outside the runner: there the agent follows the same rule itself.
 
 A lock prevents concurrent wrappers in the same handoff directory. After a hard crash inspect the PID in
 `.agent-runs/runner.lock` before removing a stale lock. Do not run a manual agent on the same task concurrently.

@@ -15,7 +15,10 @@ project state and run logs outside a distributed skill package.
 
 For automatic Claude/Codex fallback, read [references/runner.md](references/runner.md) and use
 `scripts/run_task.py`. It runs installed CLIs, requires subscription authentication, preserves permission
-checks, and tries each provider at most once. Switch only after a provider quota failure. Ordinary build,
+checks, and tries each provider at most once. It switches when a provider's reported usage reaches a threshold
+(default 85% of the 5-hour or weekly window) after the agent checkpoints and sets `waiting_for_quota`, and
+after a provider quota failure. In a session started by hand, do the same yourself: when usage nears the
+limit, finish the current step, update the handoff, set `waiting_for_quota` and stop. Ordinary build,
 authentication, permission and network failures require diagnosis rather than another agent retrying them.
 
 Update the narrative sections of the shared document; leave its generated `agent-run` block to the runner.
@@ -30,6 +33,7 @@ logs, local runner settings or credentials into it. If you copy or archive it fo
 
 1. Delete `scripts/__pycache__/` and any `*.pyc` file. Compiled caches embed the absolute path of the
    machine that ran the tests. Run the tests with `python -B` to avoid creating them.
-2. Include only `SKILL.md`, `agents/`, `assets/`, `references/`, `scripts/*.py`, `scripts/*.ps1` and the
+2. Include only `SKILL.md`, `agents/`, `assets/`, `references/`, `scripts/*.py`, `scripts/*.ps1`,
+   `scripts/fixtures/` and the
    repository's top-level documentation and license.
 3. Search the result for usernames, home-directory paths and email addresses before sharing.
