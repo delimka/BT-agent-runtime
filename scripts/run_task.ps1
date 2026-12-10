@@ -1,0 +1,18 @@
+param(
+    [Parameter(Mandatory = $true)][string]$Task,
+    [string]$Workspace = (Get-Location).Path,
+    [ValidateSet('claude', 'codex')][string]$Start = 'claude',
+    [string[]]$WriteDir = @(),
+    [ValidateSet('acceptEdits', 'auto', 'dontAsk', 'manual', 'default', 'plan')][string]$ClaudeMode,
+    [double]$Timeout = 0,
+    [switch]$DryRun
+)
+
+$runnerArguments = @((Join-Path $PSScriptRoot 'run_task.py'), '--workspace', $Workspace,
+    '--task', $Task, '--start', $Start)
+foreach ($directory in $WriteDir) { $runnerArguments += @('--write-dir', $directory) }
+if ($ClaudeMode) { $runnerArguments += @('--claude-mode', $ClaudeMode) }
+if ($Timeout -gt 0) { $runnerArguments += @('--timeout', [string]$Timeout) }
+if ($DryRun) { $runnerArguments += '--dry-run' }
+& python @runnerArguments
+exit $LASTEXITCODE

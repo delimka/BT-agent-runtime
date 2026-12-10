@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Handoff"
+  short_description: "Share project state and switch CLI providers"
+  default_prompt: "Use $agent-handoff to continue a task from shared project state and set up Claude/Codex quota fallback."

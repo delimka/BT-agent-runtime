@@ -1,0 +1,17 @@
+# Python caches embed absolute local paths
+__pycache__/
+*.py[cod]
+
+# Runner state if the runner is pointed at this folder
+docs/HANDOFF.md
+.agent-runs/
+agent-runner.local.json
+
+# Logs and local environments
+*.log
+.venv/
+venv/
+
+# OS files
+.DS_Store
+Thumbs.db
