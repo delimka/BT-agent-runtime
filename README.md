@@ -51,7 +51,7 @@ You need Python 3.10 or newer, Git, and both CLIs installed and logged in with a
 Get the code and check that both logins are subscription logins. This makes no model calls:
 
 ```sh
-git clone https://github.com/<owner>/agent-handoff.git
+git clone https://github.com/delimka/agent-handoff.git
 cd your-project
 python /path/to/agent-handoff/scripts/run_task.py --doctor
 ```
