@@ -190,9 +190,9 @@ I'd rather list these than have someone find them the hard way.
 - **It can also switch when it shouldn't, once.** The text patterns are a bit broad. A provider whose final
   error is some third-party message like "Daily limit exceeded" from another API would be read as quota and
   the task would move to the other provider. Gates still hold and it's still only one switch.
-- **Windows only, so far.** I've run it on Windows 11 with Python 3.11.0. The POSIX code paths (process
-  groups, `killpg`) are there but I haven't run them on Linux or macOS. CI runs the tests on Ubuntu too,
-  see below.
+- **Mostly used on Windows.** I run it on Windows 11 with Python 3.11.0. The test suite also passes in CI on
+  Ubuntu (Python 3.10 and 3.13), including the POSIX process-group code, but with fake CLIs. I haven't run
+  a real task with it on Linux or macOS yet.
 - **Claude's "wait for the limit to reset" setting.** Claude Code has a setting that waits for the usage
   limit to reset and then continues. I don't know whether it applies to `claude -p`. If it does, Claude
   just sleeps, the runner hits `--timeout`, marks the task `blocked` and doesn't switch. Turn it off in
