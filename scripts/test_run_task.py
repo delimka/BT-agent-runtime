@@ -660,6 +660,63 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.calls(), ['claude', 'codex'])
         self.assertEqual(self.attempts()[0]['reason'], 'agent set waiting_for_quota')
 
+    # QA 005 finding 1: a failing usage check never leaves the agent running.
+    def test_failing_usage_check_stops_the_child(self):
+        started = []
+        real_popen = subprocess.Popen
+
+        def capture(*args, **kwargs):
+            started.append(real_popen(*args, **kwargs))
+            return started[-1]
+
+        def broken_watch():
+            raise OSError('usage check failed')
+
+        run = self.workspace / 'run'
+        run.mkdir()
+        command = [sys.executable, '-c', 'import time; time.sleep(30)']
+        with mock.patch.object(run_task.subprocess, 'Popen', capture):
+            with self.assertRaises(OSError):
+                run_task.execute(command, '', self.workspace, run, 'claude', 30, broken_watch, poll=0.1)
+        self.addCleanup(lambda: started[0].poll() is None and started[0].kill())
+        self.assertIsNotNone(started[0].poll())
+
+    # QA 005 finding 2: a damaged usage cache is ignored with a warning, also under --dry-run.
+    def test_damaged_usage_cache_is_ignored(self):
+        self.scenario()
+        cache = self.workspace / 'docs/.agent-runs/usage.json'
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        for content in ('not json', '[1, 2]', '{"claude": []}', '{"claude": {"windows": {"five_hour": "x"}}}',
+                        '{"claude": {"windows": {"five_hour": {"used": "high"}}}}'):
+            cache.write_text(content)
+            dry = self.invoke('--task', 'task.md', '--dry-run')
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn('Ignoring unreadable usage cache', dry.stderr)
+        result = self.invoke('--task', 'task.md')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['claude'])
+
+    # QA 005 finding 3: usage seen only after a failed run does not relabel the failure.
+    def test_failure_without_stop_request_keeps_real_outcome(self):
+        self.scenario(claude={'usage': [claude_usage(0.95, 0.10)], 'mode': 'failure'})
+        result = self.invoke('--task', 'task.md', '--usage-poll', '5')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.calls(), ['claude'])
+        self.assertEqual(self.fields()['status'], 'blocked')
+        self.assertEqual(self.attempts()[0]['status'], 'failed')
+        self.assertNotIn('reason', self.attempts()[0])
+
+    # QA 005 finding 4: a cached window without a reset time cannot block a provider forever.
+    def test_cached_window_without_reset_time_expires(self):
+        self.scenario()
+        cache = self.workspace / 'docs/.agent-runs/usage.json'
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({'claude': {'windows': {'five_hour': {'used': 0.95, 'resets_at': None}}}}))
+        result = self.invoke('--task', 'task.md')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['claude'])
+        self.assertNotIn('skipped', result.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

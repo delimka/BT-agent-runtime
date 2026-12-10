@@ -360,7 +360,9 @@ def observed_usage(provider, directory, stdout=None, since=None):
     """Latest known usage: the run's own stdout, Codex rollout files, then the runner's saved snapshot."""
     windows = {}
     cache = load_usage(directory).get(provider, {})
-    windows.update(cache.get('windows', {}))
+    # A cached window without a reset time can never expire, so only live reports may use one.
+    windows.update({name: window for name, window in cache.get('windows', {}).items()
+                    if window.get('resets_at') is not None})
     if provider == 'codex':
         for path in reversed(codex_rollouts(since)):
             windows.update(usage_from_lines(read_lines(path)))
@@ -369,12 +371,33 @@ def observed_usage(provider, directory, stdout=None, since=None):
     return windows
 
 
+_warned_usage = set()
+
+
+def valid_window(window):
+    return (isinstance(window, dict) and number(window.get('used')) is not None
+            and (window.get('resets_at') is None or number(window.get('resets_at')) is not None))
+
+
 def load_usage(directory):
+    """The runner's usage cache; a damaged or wrong-shaped file counts as no cache."""
+    path = directory / 'usage.json'
     try:
-        data = json.loads((directory / 'usage.json').read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        data = None
+    valid = isinstance(data, dict) and all(
+        isinstance(entry, dict) and isinstance(entry.get('windows'), dict)
+        and all(valid_window(window) for window in entry['windows'].values())
+        for entry in data.values())
+    if valid:
+        return data
+    if str(path) not in _warned_usage:
+        _warned_usage.add(str(path))
+        print('Ignoring unreadable usage cache: ' + str(path), file=sys.stderr, flush=True)
+    return {}
 
 
 def save_usage(directory, provider, windows):
@@ -447,7 +470,7 @@ def execute(command, prompt, workspace, run, provider, timeout, watch=None, grac
     """
     stdout, stderr = run / (provider + '.jsonl'), run / (provider + '.stderr.log')
     options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
-    reason = None
+    reason = None  # Set only when the stop request was written during this run.
     with stdout.open('w', encoding='utf-8') as out, stderr.open('w', encoding='utf-8') as err:
         process = subprocess.Popen(command, cwd=workspace, stdin=subprocess.PIPE, stdout=out, stderr=err,
                                    text=True, encoding='utf-8', **options)
@@ -468,19 +491,21 @@ def execute(command, prompt, workspace, run, provider, timeout, watch=None, grac
                 except subprocess.TimeoutExpired:
                     pass
                 if watch is not None and reason is None:
-                    reason = watch()
-                    if reason:
-                        atomic_write(run / STOP_FILE, reason + '\n')
+                    crossed = watch()
+                    if crossed:
+                        atomic_write(run / STOP_FILE, crossed + '\n')
+                        reason = crossed
                         print(provider + ': ' + reason + '; asked the agent to checkpoint and stop.', flush=True)
                         stop_by = time.monotonic() + grace
                 if stop_by is not None and time.monotonic() >= stop_by:
                     terminate_tree(process)
                     break
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        except BaseException:
+            # Timeout, Ctrl-C, or a failing usage check or stop-file write: never leave the agent running.
             terminate_tree(process)
             raise
-    if watch is not None and reason is None:
-        reason = watch()
+    if watch is not None:
+        watch()  # Record the final usage for the next provider choice; it does not relabel this outcome.
     return terminal_outcome(stdout, stderr, process.returncode), reason
 
 
@@ -600,7 +625,7 @@ def run(args):
                 outcome, reason = execute(invocation(provider, command, write_dirs, args.claude_mode), prompt,
                                           workspace, run_dir, provider, args.timeout, watch, args.quota_grace,
                                           args.usage_poll)
-            except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+            except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
                 outcome = 'interrupted' if isinstance(error, KeyboardInterrupt) else 'process_failed_or_timed_out'
                 _, _, stopped = frontmatter(task)
                 resumable = stopped['status'] in RUNNABLE

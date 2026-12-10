@@ -81,14 +81,15 @@ usage for the 5-hour and 7-day windows:
   `resets_at`) in the newest `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` files (default
   `~/.codex`), and on `codex exec --json` stdout if a CLI version prints them there.
 - The last values seen are kept in `.agent-runs/usage.json`. A window whose reset time has passed counts as
-  unused.
+  unused; a cached window without a reset time is ignored; a damaged cache is ignored with a warning.
 
 Before a run, a provider with a window at or above the threshold is not started, and when the weekly usage of
 both providers is known the one with more weekly headroom goes first (`--start` breaks ties and applies when
 usage is unknown). During a run the runner checks usage every `--usage-poll` seconds. At the threshold it
 writes `quota-threshold.txt` in the run directory and records the reason. The prompt tells the agent to check
 for that file after each step and, when it exists, to update the task handoff, set `waiting_for_quota` and end
-the session. After `--quota-grace` seconds the runner stops the process tree. Then the task is set to
+the session. Usage first seen after the run ended is only recorded; it does not relabel the run's outcome.
+After `--quota-grace` seconds the runner stops the process tree. Then the task is set to
 `waiting_for_quota` (unless the agent chose a gate such as `review`) and the other provider starts. A run that
 ends with the agent's own `waiting_for_quota` switches the same way. If both providers are over the threshold,
 no model starts and the runner exits 75. Claude reported usage once per short run in testing, so a long
