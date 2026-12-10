@@ -3,7 +3,8 @@
 I kept hitting Claude's usage limit in the middle of a task. The agent would stop halfway through a
 change, and the next session (or Codex, when I switched to it by hand) had no idea what had already been
 done. So I wrote this: a shared handoff file that every agent reads and updates, and a small runner that
-moves a task from Claude Code to Codex CLI (or the other way) when one of them runs out of quota.
+moves a task from Claude Code to Codex CLI (or the other way) when one of them gets close to its usage
+limit, or runs out anyway.
 
 It's a skill folder for Claude Code and Codex plus one Python script. No dependencies beyond the standard
 library, no hosted service, no API keys. It drives the CLIs you already have, logged in with the
@@ -40,6 +41,15 @@ other provider on the same task, once. If both are out, it stops with exit code 
 anything. It marks the task `blocked` and stops, because another agent retrying a broken build just burns
 the second quota too.
 
+It also tries not to hit the wall in the first place. Both CLIs report how much of the 5-hour and the
+weekly window you've used: Claude in its `stream-json` events, Codex in its session logs under
+`~/.codex/sessions`. The runner reads those numbers. When any window reaches 85% (change it with
+`--quota-threshold`), it drops a `quota-threshold.txt` into the run folder. The agent is told to look for that
+file after each step, and when it's there, to write its handoff, set `waiting_for_quota` and stop. If it's
+still going after 15 minutes, the runner stops it, then starts the other provider. Before a run it also
+skips a provider that's already over the line, and if both are fine it starts the one with more of its week
+left.
+
 Every attempt gets the same short prompt: continue this task, read `AGENTS.md`, the shared handoff and the
 task's own handoff first, check what's already changed before redoing it, and respect the approval gates.
 
@@ -74,7 +84,7 @@ python /path/to/agent-handoff/scripts/run_task.py --task tasks/001-csv-export.md
 ```
 
 On Windows there's also `scripts/run_task.ps1`, a thin wrapper with `-Task`, `-Start`, `-WriteDir`,
-`-ClaudeMode`, `-Timeout` and `-DryRun`.
+`-ClaudeMode`, `-Timeout`, `-QuotaThreshold` and `-DryRun`.
 
 The runner can only switch providers for a task it started. It doesn't watch a terminal you already have
 open. If you're working interactively and hit the limit, the handoff files still let you continue by hand.
@@ -113,6 +123,9 @@ Everything is a command-line flag. A few can also live in a private JSON file so
 | `--write-dir` | | Extra directory the agent may write to (repeatable), e.g. when task files and code are in different repos |
 | `--claude-mode` | `acceptEdits` | Claude Code permission mode. `bypassPermissions` is refused |
 | `--timeout` | `3600` | Seconds per provider. A timeout kills the process tree and marks the task `blocked`, no switch |
+| `--quota-threshold` | `0.85` | Used share (0 to 1) of any usage window at which work moves to the other provider. Also `AGENT_RUNNER_QUOTA_THRESHOLD`. `1` means switch only on a real quota error |
+| `--quota-grace` | `900` | Seconds the agent gets to finish its step after the threshold, then it's stopped |
+| `--usage-poll` | `15` | How often (seconds) the runner checks usage during a run |
 | `--claude-cli`, `--codex-cli` | from `PATH` | Use a specific executable |
 | `--doctor` | | Check both logins and the Claude permission mode, no model calls |
 | `--init` | | Create the handoff and the `.gitignore` entries |
@@ -184,6 +197,11 @@ I'd rather list these than have someone find them the hard way.
   real ones print. I've checked `--doctor` and `--dry-run` against real installs (Claude Code 2.1.341,
   Codex 0.176.0-alpha.10), but I haven't yet run an actual task into a real quota wall and watched Codex
   pick it up.
+- **The usage numbers aren't a documented API.** They're what Claude Code 2.1.341 and my Codex install
+  print today. In my runs Claude sent its usage once per short run, so a long Claude session can cross 85%
+  without the runner noticing. Then the old behaviour takes over: it switches when the real quota error
+  comes. I also haven't checked whether `codex exec --json` prints the numbers itself, so for Codex the
+  runner reads the session logs. It only takes the rate-limit fields from them.
 - **Quota messages can change.** The phrases come from those CLI versions. A new CLI release can reword
   them or change the event format. If that happens the runner fails closed: it treats the stop as a normal
   failure and marks the task `blocked` instead of switching.
@@ -211,9 +229,10 @@ I'd rather list these than have someone find them the hard way.
 python -B -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
-Run from the repository root. 41 tests, all with fake local CLIs, so they use no model, account or network.
+Run from the repository root. 58 tests, all with fake local CLIs, so they use no model, account or network.
 They cover switching in both directions, both quotas out, custom gates surviving quota, failure and timeout,
-API-key refusal without echoing the value, lock handling and the quota text classifier. Two tests are
+API-key refusal without echoing the value, lock handling, the quota text classifier, and the usage
+threshold (reading both providers' numbers, the stop file, the grace period, a broken usage cache). Two tests are
 Windows-only (`taskkill` and a file held open by another process) and skip on other systems. `-B` keeps
 `__pycache__` out of the folder, which matters because compiled files embed your local path.
 
