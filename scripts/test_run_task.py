@@ -14,9 +14,32 @@ from unittest import mock
 sys.dont_write_bytecode = True  # No run_task cache; also run with `python -B` (see SKILL.md).
 import run_task  # noqa: E402
 
+FIXTURES = Path(__file__).resolve().parent / 'fixtures'
+# Recorded 2026-12-10: Claude Code 2.1.341 stream-json and a Codex 0.130.0 rollout file.
+CLAUDE_STREAM = FIXTURES / 'claude-stream.jsonl'
+CODEX_ROLLOUT = FIXTURES / 'codex-rollout.jsonl'
+BEFORE_RESETS = 1796940000  # Earlier than every resets_at in the fixtures.
+LATER = int(time.time()) + 3600
+
+
+def claude_usage(five_hour, seven_day, reset=None):
+    reset = reset or LATER
+    return {'type': 'rate_limit_event', 'rate_limit_info': {'status': 'allowed', 'unifiedWindows': {
+        'five_hour': {'utilization': five_hour, 'resetsAt': reset, 'status': 'allowed'},
+        'seven_day': {'utilization': seven_day, 'resetsAt': reset, 'status': 'allowed'}}}}
+
+
+def codex_usage(primary, secondary, reset=None):
+    reset = reset or LATER
+    return {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': None, 'rate_limits': {
+        'primary': {'used_percent': primary, 'window_minutes': 300, 'resets_at': reset},
+        'secondary': {'used_percent': secondary, 'window_minutes': 10080, 'resets_at': reset},
+        'credits': {'has_credits': False}}}}
+
 
 FAKE_CLI = r'''
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -40,6 +63,23 @@ with Path('calls.txt').open('a') as calls:
 Path(provider + '.received.txt').write_text(prompt)
 Path(provider + '.argv.json').write_text(json.dumps(sys.argv[1:]))
 mode = case.get('mode', 'success')
+for event in case.get('usage', []):
+    print(json.dumps(event), flush=True)
+if 'rollout' in case:
+    day = Path(os.environ['CODEX_HOME'], 'sessions', '2026', '12', '10')
+    day.mkdir(parents=True, exist_ok=True)
+    (day / 'rollout-run.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in case['rollout']))
+if case.get('await_stop'):
+    # Behave like an agent: finish the step, checkpoint, set waiting_for_quota and end the session.
+    deadline = time.time() + 10
+    while time.time() < deadline and not list(Path('docs/.agent-runs').glob('*/quota-threshold.txt')):
+        time.sleep(0.05)
+    if list(Path('docs/.agent-runs').glob('*/quota-threshold.txt')):
+        task = Path('task.md')
+        task.write_text(task.read_text().replace('status: in_progress', 'status: waiting_for_quota'))
+        print(json.dumps({'type': 'result', 'is_error': False, 'subtype': 'success'}
+                         if provider == 'claude' else {'type': 'turn.completed'}))
+        sys.exit(0)
 if 'set_status' in case:
     task = Path('task.md')
     task.write_text(task.read_text().replace('status: in_progress', 'status: ' + case['set_status']))
@@ -95,6 +135,9 @@ class RunnerTests(unittest.TestCase):
         for name in run_task.REFUSED_ENV_FLAGS + run_task.REFUSED_ENV_VALUES:
             self.env.pop(name, None)
         self.env['PYTHONIOENCODING'] = 'utf-8'
+        # Never read the real account's Codex usage in tests.
+        self.env['CODEX_HOME'] = str(self.workspace / 'codex-home')
+        self.env.pop(run_task.THRESHOLD_ENV, None)
         initialized = self.invoke('--init')
         self.assertEqual(initialized.returncode, 0, initialized.stderr)
 
@@ -486,6 +529,136 @@ class RunnerTests(unittest.TestCase):
         self.assertGreater(time.monotonic() - started, 0.1)
         self.assertEqual(target.read_text(), 'new\n')
         self.assertEqual([path.name for path in self.workspace.glob('.locked.md*')], [])
+
+    def attempts(self):
+        shared = (self.workspace / 'docs/HANDOFF.md').read_text()
+        block = shared[shared.index(run_task.START):shared.index(run_task.END)]
+        return json.loads(block[block.index('{'):block.rindex('}') + 1])['attempts']
+
+    def write_rollout(self, *events):
+        day = self.workspace / 'codex-home/sessions/2026/12/10'
+        day.mkdir(parents=True, exist_ok=True)
+        (day / 'rollout-earlier.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
+
+    # Recorded samples: Claude utilization is a 0-1 fraction; Codex used_percent is 0-100.
+    def test_recorded_claude_rate_limit_event_is_parsed(self):
+        windows = run_task.usage_from_lines(CLAUDE_STREAM.read_text().splitlines())
+        self.assertEqual(windows, {'five_hour': {'used': 0.32, 'resets_at': 1796947200},
+                                   'seven_day': {'used': 0.78, 'resets_at': 1797184800}})
+        self.assertIsNone(run_task.over_threshold(windows, 0.85, BEFORE_RESETS))
+        self.assertIn('seven_day 78%', run_task.over_threshold(windows, 0.75, BEFORE_RESETS))
+
+    def test_recorded_codex_rollout_uses_latest_token_count(self):
+        windows = run_task.usage_from_lines(CODEX_ROLLOUT.read_text().splitlines())
+        self.assertEqual(windows, {'five_hour': {'used': 0.99, 'resets_at': 1796945135},
+                                   'seven_day': {'used': 0.04, 'resets_at': 1797533651}})
+        self.assertIn('five_hour 99%', run_task.over_threshold(windows, 0.85, BEFORE_RESETS))
+        # After the reset time the window counts as unused.
+        self.assertIsNone(run_task.over_threshold(windows, 0.85, 1796945135))
+
+    def test_codex_stdout_token_count_and_rejected_claude_window_are_parsed(self):
+        stdout = {'type': 'token_count', 'rate_limits': {
+            'primary': {'used_percent': 50.0, 'window_minutes': 300, 'resets_at': None}}}
+        self.assertEqual(run_task.usage_from_event(stdout), {'five_hour': {'used': 0.5, 'resets_at': None}})
+        rejected = {'type': 'rate_limit_event', 'rate_limit_info': {
+            'status': 'rejected', 'rateLimitType': 'five_hour', 'resetsAt': LATER}}
+        self.assertEqual(run_task.usage_from_event(rejected)['five_hour']['used'], 1.0)
+        self.assertEqual(run_task.usage_from_lines(['not json rate_limit', '[]']), {})
+
+    def test_provider_order_prefers_weekly_headroom_and_skips_spent_windows(self):
+        claude = run_task.usage_from_lines(CLAUDE_STREAM.read_text().splitlines())
+        codex = run_task.usage_from_lines(CODEX_ROLLOUT.read_text().splitlines())
+        after_codex_reset = 1796945135
+        usage = {'claude': claude, 'codex': codex}
+        self.assertEqual(run_task.order_providers('claude', usage, 0.85, after_codex_reset), ['codex', 'claude'])
+        # Codex's five-hour window is spent before its reset: Claude goes first despite less weekly headroom.
+        self.assertEqual(run_task.order_providers('claude', usage, 0.85, BEFORE_RESETS), ['claude', 'codex'])
+        # Unknown weekly usage keeps the requested order.
+        self.assertEqual(run_task.order_providers('claude', {'claude': {}, 'codex': codex}, 0.85,
+                                                  after_codex_reset), ['claude', 'codex'])
+
+    def test_provider_over_threshold_is_not_started(self):
+        self.scenario(claude='quota')
+        self.write_rollout(codex_usage(97.0, 10.0))
+        result = self.invoke('--task', 'task.md', '--start', 'codex')
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(self.calls(), ['claude'])
+        self.assertEqual(self.fields(), {'status': 'waiting_for_quota', 'provider': 'claude'})
+        self.assertIn('codex: skipped, five_hour 97% used', result.stdout)
+
+    def test_weekly_headroom_chooses_first_provider(self):
+        self.scenario()
+        self.write_rollout(codex_usage(10.0, 20.0))
+        (self.workspace / 'docs/.agent-runs').mkdir(parents=True, exist_ok=True)
+        (self.workspace / 'docs/.agent-runs/usage.json').write_text(json.dumps({'claude': {'windows': {
+            'seven_day': {'used': 0.7, 'resets_at': LATER}}}}))
+        result = self.invoke('--task', 'task.md')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['codex'])
+
+    def test_both_over_threshold_starts_no_model(self):
+        self.scenario()
+        self.write_rollout(codex_usage(20.0, 90.0))
+        (self.workspace / 'docs/.agent-runs').mkdir(parents=True, exist_ok=True)
+        (self.workspace / 'docs/.agent-runs/usage.json').write_text(json.dumps({'claude': {'windows': {
+            'five_hour': {'used': 0.95, 'resets_at': LATER}}}}))
+        result = self.invoke('--task', 'task.md')
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.fields()['status'], 'waiting_for_quota')
+        self.assertEqual([a['status'] for a in self.attempts()], ['skipped_quota_threshold'] * 2)
+
+    def test_threshold_during_run_checkpoints_and_switches(self):
+        self.scenario(claude={'usage': [claude_usage(0.40, 0.88)], 'await_stop': True})
+        result = self.invoke('--task', 'task.md', '--usage-poll', '0.1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['claude', 'codex'])
+        self.assertEqual(self.fields(), {'status': 'review', 'provider': 'codex'})
+        first = self.attempts()[0]
+        self.assertEqual(first['status'], 'quota_threshold')
+        self.assertIn('seven_day 88% used (threshold 85%)', first['reason'])
+        self.assertIn('quota-threshold.txt', (self.workspace / 'claude.received.txt').read_text())
+        saved = json.loads((self.workspace / 'docs/.agent-runs/usage.json').read_text())
+        self.assertEqual(saved['claude']['windows']['seven_day']['used'], 0.88)
+
+    def test_codex_rollout_threshold_during_run_switches(self):
+        self.scenario(codex={'rollout': [codex_usage(86.0, 5.0)], 'await_stop': True})
+        result = self.invoke('--task', 'task.md', '--start', 'codex', '--usage-poll', '0.1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['codex', 'claude'])
+        self.assertEqual(self.attempts()[0]['status'], 'quota_threshold')
+
+    def test_agent_ignoring_stop_request_is_stopped_after_grace(self):
+        self.scenario(claude={'usage': [claude_usage(0.90, 0.10)], 'mode': 'timeout'})
+        result = self.invoke('--task', 'task.md', '--usage-poll', '0.1', '--quota-grace', '0.3')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['claude', 'codex'])
+        self.assertEqual(self.attempts()[0]['status'], 'quota_threshold')
+
+    def test_threshold_is_configurable_by_flag_and_environment(self):
+        self.scenario(claude={'usage': [claude_usage(0.60, 0.10)], 'await_stop': True})
+        self.env[run_task.THRESHOLD_ENV] = '0.5'
+        result = self.invoke('--task', 'task.md', '--usage-poll', '0.1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['claude', 'codex'])
+        for value in ('0', '1.5', 'many'):
+            self.env[run_task.THRESHOLD_ENV] = value
+            self.assertEqual(self.invoke('--task', 'task.md').returncode, 2)
+        self.assertEqual(self.invoke('--task', 'task.md', '--quota-threshold', '0').returncode, 2)
+
+    def test_finished_work_after_threshold_keeps_review_gate(self):
+        self.scenario(claude={'usage': [claude_usage(0.90, 0.10)]})
+        result = self.invoke('--task', 'task.md', '--usage-poll', '5')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['claude'])
+        self.assertEqual(self.fields()['status'], 'review')
+
+    def test_agent_set_waiting_for_quota_switches(self):
+        self.scenario(claude={'mode': 'success', 'set_status': 'waiting_for_quota'})
+        result = self.invoke('--task', 'task.md')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ['claude', 'codex'])
+        self.assertEqual(self.attempts()[0]['reason'], 'agent set waiting_for_quota')
 
 
 if __name__ == '__main__':

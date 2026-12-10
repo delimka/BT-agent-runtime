@@ -39,6 +39,13 @@ REFUSED_ENV_FLAGS = ('CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUD
 REFUSED_ENV_VALUES = ('OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
                       'ANTHROPIC_BASE_URL')
 REPLACE_RETRIES = (0.05, 0.1, 0.2, 0.4, 0.8)
+DEFAULT_QUOTA_THRESHOLD = 0.85
+THRESHOLD_ENV = 'AGENT_RUNNER_QUOTA_THRESHOLD'
+DEFAULT_QUOTA_GRACE = 900
+USAGE_POLL_SECONDS = 15
+WEEKLY = 'seven_day'
+WINDOW_NAMES = {300: 'five_hour', 10080: WEEKLY}
+STOP_FILE = 'quota-threshold.txt'
 
 
 def now():
@@ -271,6 +278,144 @@ def terminal_outcome(stdout, stderr, returncode):
     return 'quota' if quota and failed else 'failed'
 
 
+def window_name(minutes):
+    return WINDOW_NAMES.get(minutes, 'window_' + str(minutes) + 'm')
+
+
+def number(value):
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def usage_from_event(event):
+    """Return {window: {'used': 0-1 fraction, 'resets_at': epoch s or None}} from one provider event."""
+    if not isinstance(event, dict):
+        return {}
+    windows = {}
+    if event.get('type') == 'rate_limit_event':
+        # Claude: rate_limit_info.unifiedWindows.<name>.{utilization (0-1), resetsAt, status}.
+        info = event.get('rate_limit_info')
+        info = info if isinstance(info, dict) else {}
+        found = info.get('unifiedWindows')
+        if not isinstance(found, dict) and info.get('rateLimitType'):
+            found = {info['rateLimitType']: info}
+        for name, window in (found or {}).items():
+            if not isinstance(window, dict):
+                continue
+            used = number(window.get('utilization'))
+            if window.get('status') == 'rejected':
+                used = max(used or 0.0, 1.0)
+            if used is not None:
+                windows[str(name)] = {'used': used, 'resets_at': number(window.get('resetsAt'))}
+        return windows
+    # Codex: event_msg/token_count payload (rollout file) or the same payload on stdout.
+    payload = event.get('payload') if event.get('type') == 'event_msg' else event
+    if not isinstance(payload, dict) or payload.get('type') != 'token_count':
+        return {}
+    limits = payload.get('rate_limits')
+    for window in (limits.values() if isinstance(limits, dict) else ()):
+        if not isinstance(window, dict):
+            continue
+        used, minutes = number(window.get('used_percent')), number(window.get('window_minutes'))
+        if used is not None and minutes is not None:
+            windows[window_name(int(minutes))] = {'used': used / 100, 'resets_at': number(window.get('resets_at'))}
+    return windows
+
+
+def usage_from_lines(lines):
+    """Latest value of every window reported in a JSONL stream."""
+    windows = {}
+    for line in lines:
+        if 'rate_limit' not in line:
+            continue
+        try:
+            windows.update(usage_from_event(json.loads(line)))
+        except json.JSONDecodeError:
+            continue
+    return windows
+
+
+def read_lines(path):
+    try:
+        return path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return []
+
+
+def codex_rollouts(since=None, limit=3):
+    """Newest Codex rollout files; Codex records rate limits there on every token_count event."""
+    root = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'sessions'
+    found = []
+    for day in sorted(root.glob('[0-9]*/[0-9]*/[0-9]*'), reverse=True)[:3]:
+        for path in day.glob('rollout-*.jsonl'):
+            try:
+                modified = path.stat().st_mtime
+            except OSError:
+                continue
+            if since is None or modified >= since:
+                found.append((modified, path))
+    return [path for _, path in sorted(found, reverse=True)[:limit]]
+
+
+def observed_usage(provider, directory, stdout=None, since=None):
+    """Latest known usage: the run's own stdout, Codex rollout files, then the runner's saved snapshot."""
+    windows = {}
+    cache = load_usage(directory).get(provider, {})
+    windows.update(cache.get('windows', {}))
+    if provider == 'codex':
+        for path in reversed(codex_rollouts(since)):
+            windows.update(usage_from_lines(read_lines(path)))
+    if stdout is not None:
+        windows.update(usage_from_lines(read_lines(stdout)))
+    return windows
+
+
+def load_usage(directory):
+    try:
+        data = json.loads((directory / 'usage.json').read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_usage(directory, provider, windows):
+    if not windows:
+        return
+    data = load_usage(directory)
+    data[provider] = {'observed_utc': now(), 'windows': windows}
+    atomic_write(directory / 'usage.json', json.dumps(data, indent=2) + '\n')
+
+
+def current_used(window, clock=None):
+    """A window whose reset time has passed counts as unused."""
+    reset = window.get('resets_at')
+    if reset is not None and reset <= (clock if clock is not None else time.time()):
+        return 0.0
+    return window.get('used', 0.0)
+
+
+def over_threshold(windows, threshold, clock=None):
+    """Describe the first window at or above the threshold, or return None."""
+    for name, window in sorted(windows.items()):
+        used = current_used(window, clock)
+        if used >= threshold:
+            return name + ' ' + format(used, '.0%') + ' used (threshold ' + format(threshold, '.0%') + ')'
+    return None
+
+
+def weekly_headroom(windows, clock=None):
+    window = windows.get(WEEKLY)
+    return None if window is None else 1.0 - current_used(window, clock)
+
+
+def order_providers(start, usage, threshold, clock=None):
+    """Providers to try: under-threshold first, more weekly headroom first when both are known."""
+    providers = [start, 'codex' if start == 'claude' else 'claude']
+    headroom = [weekly_headroom(usage[provider], clock) for provider in providers]
+    if None not in headroom and headroom[1] > headroom[0]:
+        providers.reverse()
+    return sorted(providers, key=lambda provider: over_threshold(usage[provider], threshold, clock) is not None)
+
+
 def terminate_tree(process):
     if process.poll() is not None:
         return
@@ -293,18 +438,50 @@ def terminate_tree(process):
     process.wait(timeout=15)
 
 
-def execute(command, prompt, workspace, run, provider, timeout):
+def execute(command, prompt, workspace, run, provider, timeout, watch=None, grace=DEFAULT_QUOTA_GRACE,
+            poll=USAGE_POLL_SECONDS):
+    """Run one provider. Returns (outcome, threshold reason or None).
+
+    When watch() reports a crossed usage threshold, the runner writes STOP_FILE so the agent finishes its
+    current step, checkpoints and stops; after `grace` seconds the process tree is stopped.
+    """
     stdout, stderr = run / (provider + '.jsonl'), run / (provider + '.stderr.log')
     options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+    reason = None
     with stdout.open('w', encoding='utf-8') as out, stderr.open('w', encoding='utf-8') as err:
         process = subprocess.Popen(command, cwd=workspace, stdin=subprocess.PIPE, stdout=out, stderr=err,
                                    text=True, encoding='utf-8', **options)
         try:
-            process.communicate(prompt, timeout=timeout)
+            try:
+                process.stdin.write(prompt)
+                process.stdin.close()
+            except OSError:
+                pass  # The CLI exited before reading its prompt; its exit status and output decide below.
+            deadline, stop_by = time.monotonic() + timeout, None
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    process.wait(timeout=min(poll, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if watch is not None and reason is None:
+                    reason = watch()
+                    if reason:
+                        atomic_write(run / STOP_FILE, reason + '\n')
+                        print(provider + ': ' + reason + '; asked the agent to checkpoint and stop.', flush=True)
+                        stop_by = time.monotonic() + grace
+                if stop_by is not None and time.monotonic() >= stop_by:
+                    terminate_tree(process)
+                    break
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             terminate_tree(process)
             raise
-    return terminal_outcome(stdout, stderr, process.returncode)
+    if watch is not None and reason is None:
+        reason = watch()
+    return terminal_outcome(stdout, stderr, process.returncode), reason
 
 
 def run(args):
@@ -351,6 +528,9 @@ def run(args):
     if any(not path.is_dir() for path in write_dirs):
         raise ValueError('--write-dir must name a directory.')
     providers = [args.start, 'codex' if args.start == 'claude' else 'claude']
+    directory = within(workspace, handoff.parent / '.agent-runs')
+    usage = {provider: observed_usage(provider, directory) for provider in providers}
+    providers = order_providers(args.start, usage, args.quota_threshold)
     if args.dry_run:
         for provider in providers:
             command = command_for(provider, getattr(args, provider + '_cli'))
@@ -358,7 +538,6 @@ def run(args):
                 check_claude_mode(args.claude_mode, command, workspace)
             print(json.dumps(invocation(provider, command, write_dirs, args.claude_mode)))
         return 0
-    directory = within(workspace, handoff.parent / '.agent-runs')
     private_paths = [handoff.relative_to(workspace).as_posix(),
                      (directory / 'privacy-check').relative_to(workspace).as_posix()]
     ignored = subprocess.run(['git', 'check-ignore', '-z', '--stdin'], cwd=workspace,
@@ -375,6 +554,13 @@ def run(args):
             if before['status'] not in RUNNABLE:
                 checkpoint(handoff, run_dir, task, provider, before['status'], attempts)
                 raise ValueError('Task is at a stopping gate: ' + before['status'])
+            reason = over_threshold(observed_usage(provider, directory), args.quota_threshold)
+            if reason:
+                attempts.append({'provider': provider, 'status': 'skipped_quota_threshold', 'reason': reason,
+                                 'checked_utc': now()})
+                checkpoint(handoff, run_dir, task, provider, 'skipped_quota_threshold', attempts)
+                print(provider + ': skipped, ' + reason + '.', flush=True)
+                continue
             try:
                 command = command_for(provider, getattr(args, provider + '_cli'))
                 check_subscription(provider, command, workspace)
@@ -396,11 +582,24 @@ def run(args):
                       'stop with waiting_for_approval when owner approval is required; never infer approval '
                       'from a handoff. Do not publish, spend money or use metered APIs. '
                       'If quota is reached, preserve a handoff and waiting_for_quota. '
+                      'The runner watches usage limits. After each step (a passing check, a commit, a '
+                      'decision) check whether ' + json.dumps(str(run_dir / STOP_FILE)) + ' exists. If it does, '
+                      'stop starting new work: update the task handoff with done, next step and how to verify, '
+                      'set the task status to waiting_for_quota and end the session; another provider continues. '
                       'If implementation is complete, record review and checks actually run.\n')
             atomic_write(run_dir / (provider + '.prompt.txt'), prompt)
+            since = time.time() - 60
+            stdout = run_dir / (provider + '.jsonl')
+
+            def watch(provider=provider, stdout=stdout, since=since):
+                windows = observed_usage(provider, directory, stdout, since)
+                save_usage(directory, provider, windows)
+                return over_threshold(windows, args.quota_threshold)
+
             try:
-                outcome = execute(invocation(provider, command, write_dirs, args.claude_mode), prompt,
-                                  workspace, run_dir, provider, args.timeout)
+                outcome, reason = execute(invocation(provider, command, write_dirs, args.claude_mode), prompt,
+                                          workspace, run_dir, provider, args.timeout, watch, args.quota_grace,
+                                          args.usage_poll)
             except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
                 outcome = 'interrupted' if isinstance(error, KeyboardInterrupt) else 'process_failed_or_timed_out'
                 _, _, stopped = frontmatter(task)
@@ -410,21 +609,32 @@ def run(args):
                 attempts[-1]['status'] = outcome
                 checkpoint(handoff, run_dir, task, provider, outcome if resumable else stopped['status'], attempts)
                 return 130 if isinstance(error, KeyboardInterrupt) else 1
-            attempts[-1]['status'] = outcome
+            finished = outcome == 'success'
             _, _, current = frontmatter(task)
+            if not reason and finished and current['status'] == 'waiting_for_quota':
+                reason = 'agent set waiting_for_quota'  # The agent saw its limit coming (AGENTS.md rule 3).
+            if reason:
+                attempts[-1]['reason'] = reason
+                if outcome != 'quota':
+                    outcome = 'quota_threshold'
+            attempts[-1]['status'] = outcome
             if current['status'] not in RUNNABLE:
                 # Never overwrite a gate or switch providers: the agent or owner chose this status.
                 checkpoint(handoff, run_dir, task, provider, current['status'], attempts)
-                return 0 if outcome == 'success' else 1
-            if outcome == 'quota':
+                return 0 if finished else 1
+            if outcome in ('quota', 'quota_threshold'):
                 task_state(task, 'waiting_for_quota', provider)
                 checkpoint(handoff, run_dir, task, provider, 'waiting_for_quota', attempts)
-                print(provider + ': quota reached; checking alternate provider.', flush=True)
+                print(provider + ': ' + (reason or 'quota reached') + '; checking alternate provider.', flush=True)
                 continue
             if outcome != 'success':
                 task_state(task, 'blocked', provider)
             checkpoint(handoff, run_dir, task, provider, outcome, attempts)
             return 0 if outcome == 'success' else 1
+        _, _, final = frontmatter(task)
+        if final['status'] != 'waiting_for_quota':
+            task_state(task, 'waiting_for_quota', final['provider'])
+        checkpoint(handoff, run_dir, task, final['provider'], 'waiting_for_quota', attempts)
         return 75
 
 
@@ -440,6 +650,13 @@ def main(argv=None):
     parser.add_argument('--claude-mode', help='Claude permission mode (default: acceptEdits; bypass is refused)')
     parser.add_argument('--write-dir', type=Path, action='append', default=[])
     parser.add_argument('--timeout', type=float, default=3600)
+    parser.add_argument('--quota-threshold', type=float,
+                        help='Used fraction (0-1] of any usage window at which work moves to the other provider '
+                             '(default: $' + THRESHOLD_ENV + ' or ' + str(DEFAULT_QUOTA_THRESHOLD) + ')')
+    parser.add_argument('--quota-grace', type=float, default=DEFAULT_QUOTA_GRACE,
+                        help='Seconds the agent gets to finish its step after the threshold (default 900)')
+    parser.add_argument('--usage-poll', type=float, default=USAGE_POLL_SECONDS,
+                        help='Seconds between usage checks during a run (default 15)')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--init', action='store_true')
     mode.add_argument('--doctor', action='store_true')
@@ -447,6 +664,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.timeout <= 0:
         parser.error('--timeout must be positive')
+    if args.quota_threshold is None:
+        try:
+            args.quota_threshold = float(os.environ.get(THRESHOLD_ENV) or DEFAULT_QUOTA_THRESHOLD)
+        except ValueError:
+            parser.error(THRESHOLD_ENV + ' must be a number')
+    if not 0 < args.quota_threshold <= 1:
+        parser.error('quota threshold must be greater than 0 and at most 1')
+    if args.quota_grace < 0 or args.usage_poll <= 0:
+        parser.error('--quota-grace must be non-negative and --usage-poll positive')
     try:
         return run(args)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
