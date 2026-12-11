@@ -6,8 +6,8 @@ done. So I wrote this: a shared handoff file that every agent reads and updates,
 moves a task from Claude Code to Codex CLI (or the other way) when one of them gets close to its usage
 limit, or runs out anyway.
 
-It's a skill folder for Claude Code and Codex plus one Python script. No dependencies beyond the standard
-library, no hosted service, no API keys. It drives the CLIs you already have, logged in with the
+It's a skill folder for Claude Code and Codex plus a small Python application. No dependencies beyond the
+standard library, no hosted service, no API keys. It drives the CLIs you already have, logged in with the
 subscriptions you already pay for.
 
 ## What's in it
@@ -52,6 +52,26 @@ left.
 
 Every attempt gets the same short prompt: continue this task, read `AGENTS.md`, the shared handoff and the
 task's own handoff first, check what's already changed before redoing it, and respect the approval gates.
+
+## Code layout
+
+I split the runner into modules so changes to quota parsing, process handling and task state have clear
+owners. The command-line entry point stays at `scripts/run_task.py`.
+
+| File | Responsibility |
+|---|---|
+| [scripts/run_task.py](scripts/run_task.py) | Small entry point delegating to the CLI |
+| [cli.py](scripts/agent_handoff/cli.py) | Command-line options and errors |
+| [application.py](scripts/agent_handoff/application.py) | One task's provider attempts, checkpoints and stopping gates |
+| [providers.py](scripts/agent_handoff/providers.py) | CLI discovery, subscription checks and invocation arguments |
+| [processes.py](scripts/agent_handoff/processes.py) | Child processes, stop requests and process-tree termination |
+| [state.py](scripts/agent_handoff/state.py) | Task files, atomic writes, initialization and locks |
+| [quota.py](scripts/agent_handoff/quota.py) | Usage observations, reset handling, thresholds and provider order |
+| [events.py](scripts/agent_handoff/events.py) | Terminal error and quota classification |
+
+When copying the skill, include the complete `scripts/agent_handoff/` package, `assets/` and the other
+files listed in [SKILL.md](SKILL.md). Copying only the entry script is insufficient. CLI commands and
+PowerShell launchers retain their existing interface.
 
 ## Quick start
 
@@ -123,7 +143,7 @@ Everything is a command-line flag. A few can also live in a private JSON file so
 | `--write-dir` | | Extra directory the agent may write to (repeatable), e.g. when task files and code are in different repos |
 | `--claude-mode` | `acceptEdits` | Claude Code permission mode. `bypassPermissions` is refused |
 | `--timeout` | `3600` | Seconds per provider. A timeout kills the process tree and marks the task `blocked`, no switch |
-| `--quota-threshold` | `0.85` | Used share (0 to 1) of any usage window at which work moves to the other provider. Also `AGENT_RUNNER_QUOTA_THRESHOLD`. `1` means switch only on a real quota error |
+| `--quota-threshold` | `0.85` | Used share (`0 < value <= 1`) of any usage window at which work moves to the other provider. Also `AGENT_RUNNER_QUOTA_THRESHOLD`. `1` waits until a reported window reaches 100%; terminal quota errors remain a fallback |
 | `--quota-grace` | `900` | Seconds the agent gets to finish its step after the threshold, then it's stopped |
 | `--usage-poll` | `15` | How often (seconds) the runner checks usage during a run |
 | `--claude-cli`, `--codex-cli` | from `PATH` | Use a specific executable |
@@ -186,6 +206,9 @@ they have when I'm watching.
   Text is only matched on the provider's final error, against subscription phrasing like "You've hit your
   usage limit" or "5-hour limit reached". Retry messages, "not your usage limit" server throttling and a
   generic "rate limit exceeded" (a GitHub API limit, say) don't count.
+- A quota stop request does not turn an ordinary permission, build or network failure into quota. Those
+  failures still block the task. Threshold fallback requires a cooperative quota checkpoint or the
+  runner stopping the process after its grace period; terminal quota errors also remain eligible.
 - Task and handoff paths must stay inside the workspace. A lock file stops two runners from working on the
   same handoff at once.
 
@@ -229,12 +252,15 @@ I'd rather list these than have someone find them the hard way.
 python -B -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
-Run from the repository root. 58 tests, all with fake local CLIs, so they use no model, account or network.
+Run from the repository root. 60 tests, all with fake local CLIs, so they use no model, account or network.
 They cover switching in both directions, both quotas out, custom gates surviving quota, failure and timeout,
 API-key refusal without echoing the value, lock handling, the quota text classifier, and the usage
-threshold (reading both providers' numbers, the stop file, the grace period, a broken usage cache). Two tests are
-Windows-only (`taskkill` and a file held open by another process) and skip on other systems. `-B` keeps
-`__pycache__` out of the folder, which matters because compiled files embed your local path.
+threshold (reading both providers' numbers, the stop file, the grace period, a broken usage cache). They also
+cover an ordinary failure after a quota stop request and a copied skill initialized and run by absolute
+path from another directory. Two tests are Windows-only (`taskkill` and a file held open by another
+process) and skip on other systems. Tests disable bytecode in child-process environments as well as
+using `-B`; that flag alone is not inherited. Exclude caches recursively when packaging, because compiled
+files embed local paths.
 
 The GitHub Actions workflow runs the same command on `windows-latest` and `ubuntu-latest` with Python 3.10
 and 3.13.

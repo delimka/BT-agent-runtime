@@ -31,9 +31,9 @@ automatic fallback. Manual continuation uses the same documents.
 This folder is the whole skill: instructions, template, runner and tests. Never write project state, run
 logs, local runner settings or credentials into it. If you copy or archive it for someone else:
 
-1. Delete `scripts/__pycache__/` and any `*.pyc` file. Compiled caches embed the absolute path of the
-   machine that ran the tests. Run the tests with `python -B` to avoid creating them.
+1. Delete every `__pycache__/` directory and `*.pyc` file recursively. Compiled caches embed the absolute
+   path of the machine that ran the tests. Run the tests with `python -B` to avoid creating them.
 2. Include only `SKILL.md`, `agents/`, `assets/`, `references/`, `scripts/*.py`, `scripts/*.ps1`,
-   `scripts/fixtures/` and the
+   the complete `scripts/agent_handoff/` Python package, `scripts/fixtures/` and the
    repository's top-level documentation and license.
 3. Search the result for usernames, home-directory paths and email addresses before sharing.

@@ -9,7 +9,9 @@ Bedrock/Vertex/Foundry switch, because these can route a run to metered billing.
 Install the skill folder into the agent's supported skills directory (Claude Code: `~/.claude/skills/` or a
 project's `.claude/skills/`; Codex: `~/.agents/skills/` or a repository's `.agents/skills/`), or keep it in a
 repository and refer to `SKILL.md` directly. Its resources resolve relative to the skill folder, not the
-author's computer.
+author's computer. Copy the complete `scripts/agent_handoff/` Python package alongside
+`scripts/run_task.py`; a top-level `scripts/*.py` glob alone omits the runtime modules. Include `assets/`
+for workspace initialization and preserve the rest of the skill as listed in `SKILL.md`.
 
 From a project directory initialize the shared document and private log exclusions once:
 

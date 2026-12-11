@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from unittest import mock
 
 sys.dont_write_bytecode = True  # No run_task cache; also run with `python -B` (see SKILL.md).
 import run_task  # noqa: E402
+from agent_handoff import events, processes, providers, quota, state  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 # Recorded 2026-12-10: Claude Code 2.1.341 stream-json and a Codex 0.130.0 rollout file.
@@ -74,7 +76,8 @@ if case.get('await_stop'):
     deadline = time.time() + 10
     while time.time() < deadline and not list(Path('docs/.agent-runs').glob('*/quota-threshold.txt')):
         time.sleep(0.05)
-    if list(Path('docs/.agent-runs').glob('*/quota-threshold.txt')):
+    # A configured failure still fails after acknowledging the stop request.
+    if list(Path('docs/.agent-runs').glob('*/quota-threshold.txt')) and mode != 'failure':
         task = Path('task.md')
         task.write_text(task.read_text().replace('status: in_progress', 'status: waiting_for_quota'))
         print(json.dumps({'type': 'result', 'is_error': False, 'subtype': 'success'}
@@ -132,12 +135,13 @@ class RunnerTests(unittest.TestCase):
         for provider in ('claude', 'codex'):
             (self.workspace / (provider + '.py')).write_text(FAKE_CLI)
         self.env = os.environ.copy()
-        for name in run_task.REFUSED_ENV_FLAGS + run_task.REFUSED_ENV_VALUES:
+        for name in providers.REFUSED_ENV_FLAGS + providers.REFUSED_ENV_VALUES:
             self.env.pop(name, None)
         self.env['PYTHONIOENCODING'] = 'utf-8'
+        self.env['PYTHONDONTWRITEBYTECODE'] = '1'  # Child interpreters do not inherit the parent's -B.
         # Never read the real account's Codex usage in tests.
         self.env['CODEX_HOME'] = str(self.workspace / 'codex-home')
-        self.env.pop(run_task.THRESHOLD_ENV, None)
+        self.env.pop(quota.THRESHOLD_ENV, None)
         initialized = self.invoke('--init')
         self.assertEqual(initialized.returncode, 0, initialized.stderr)
 
@@ -155,17 +159,41 @@ class RunnerTests(unittest.TestCase):
         (self.workspace / 'scenario.json').write_text(json.dumps(data))
 
     def fields(self):
-        return run_task.frontmatter(self.workspace / 'task.md')[2]
+        return state.frontmatter(self.workspace / 'task.md')[2]
 
     def calls(self):
         path = self.workspace / 'calls.txt'
         return path.read_text().splitlines() if path.exists() else []
 
-    def classify(self, events, stderr='', returncode=1):
+    def classify(self, records, stderr='', returncode=1):
         out, err = self.workspace / 'out.jsonl', self.workspace / 'err.log'
-        out.write_text(''.join(json.dumps(event) + '\n' for event in events), encoding='utf-8')
+        out.write_text(''.join(json.dumps(event) + '\n' for event in records), encoding='utf-8')
         err.write_text(stderr, encoding='utf-8')
-        return run_task.terminal_outcome(out, err, returncode)
+        return events.terminal_outcome(out, err, returncode)
+
+    def test_copied_skill_initializes_and_runs_by_absolute_path_from_another_directory(self):
+        self.scenario(claude='quota')
+        with tempfile.TemporaryDirectory(prefix='handoff distribution ') as temporary:
+            distribution = Path(temporary)
+            copied = distribution / 'skill with spaces'
+            shutil.copytree(Path(run_task.__file__).resolve().parents[1], copied,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            command = [sys.executable, '-B', str(copied / 'scripts/run_task.py'),
+                       '--workspace', str(self.workspace), '--handoff', 'docs/copied-HANDOFF.md',
+                       '--claude-cli', str(self.workspace / 'claude.py'),
+                       '--codex-cli', str(self.workspace / 'codex.py')]
+            initialized = subprocess.run(command + ['--init'], cwd=distribution, env=self.env,
+                                         capture_output=True, text=True, timeout=30)
+            self.assertEqual(initialized.returncode, 0, initialized.stderr)
+            self.assertEqual((self.workspace / 'docs/copied-HANDOFF.md').read_text(),
+                             (copied / 'assets/HANDOFF.md').read_text())
+            result = subprocess.run(command + ['--task', 'task.md'], cwd=distribution, env=self.env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.calls(), ['claude', 'codex'])
+            self.assertEqual(self.fields(), {'status': 'review', 'provider': 'codex'})
+            self.assertIn('"status": "review"',
+                          (self.workspace / 'docs/copied-HANDOFF.md').read_text())
 
     def test_quota_switch_preserves_task_and_shared_context(self):
         self.scenario(claude='quota')
@@ -177,7 +205,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn('HANDOFF.md', (self.workspace / 'codex.received.txt').read_text())
         shared = (self.workspace / 'docs/HANDOFF.md').read_text()
         self.assertIn('"status": "review"', shared)
-        self.assertEqual(shared.count(run_task.START), 1)
+        self.assertEqual(shared.count(state.START), 1)
 
     def test_both_quotas_stop_without_loop(self):
         self.scenario(claude='quota', codex='quota')
@@ -238,7 +266,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_existing_gate_cannot_start_model(self):
         self.scenario()
-        run_task.task_state(self.workspace / 'task.md', 'waiting_for_approval', 'claude')
+        state.task_state(self.workspace / 'task.md', 'waiting_for_approval', 'claude')
         result = self.invoke('--task', 'task.md')
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.calls(), [])
@@ -262,7 +290,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_lock_blocks_second_writer(self):
         self.scenario()
-        with run_task.runner_lock(self.workspace / 'docs/.agent-runs'):
+        with state.runner_lock(self.workspace / 'docs/.agent-runs'):
             result = self.invoke('--task', 'task.md')
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.calls(), [])
@@ -316,14 +344,14 @@ class RunnerTests(unittest.TestCase):
         out.write_text(json.dumps({'type': 'error', 'code': 'rate_limit'}) + '\n' +
                        json.dumps({'type': 'turn.completed'}) + '\n')
         err.write_text('')
-        self.assertEqual(run_task.terminal_outcome(out, err, 0), 'success')
+        self.assertEqual(events.terminal_outcome(out, err, 0), 'success')
 
     def test_terminal_ordinary_error_clears_prior_quota_retry(self):
         out, err = self.workspace / 'out.jsonl', self.workspace / 'err.log'
         out.write_text(json.dumps({'type': 'error', 'code': 'rate_limit'}) + '\n' +
                        json.dumps({'type': 'turn.failed', 'error': {'code': 'server_error'}}) + '\n')
         err.write_text('')
-        self.assertEqual(run_task.terminal_outcome(out, err, 1), 'failed')
+        self.assertEqual(events.terminal_outcome(out, err, 1), 'failed')
 
     def test_timeout_preserves_new_approval_gate(self):
         self.scenario(claude='approval_timeout')
@@ -336,13 +364,13 @@ class RunnerTests(unittest.TestCase):
         out, err = self.workspace / 'out.jsonl', self.workspace / 'err.log'
         out.write_text(json.dumps({'type': 'turn.failed', 'error': {'code': 'server_error'}}))
         err.write_text('Rate limit exceeded earlier; retrying.\n')
-        self.assertEqual(run_task.terminal_outcome(out, err, 1), 'failed')
+        self.assertEqual(events.terminal_outcome(out, err, 1), 'failed')
 
     # Any status outside the resumable allowlist is a gate.
     def test_custom_gate_status_survives_quota_without_switch(self):
         for gate in ('needs_approval', 'parked', 'cancelled'):
             with self.subTest(gate=gate):
-                run_task.task_state(self.workspace / 'task.md', 'in_progress', 'claude')
+                state.task_state(self.workspace / 'task.md', 'in_progress', 'claude')
                 (self.workspace / 'calls.txt').unlink(missing_ok=True)
                 self.scenario(claude={'mode': 'quota', 'set_status': gate})
                 result = self.invoke('--task', 'task.md')
@@ -367,7 +395,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_existing_custom_gate_cannot_start_model(self):
         self.scenario()
-        run_task.task_state(self.workspace / 'task.md', 'frozen', 'claude')
+        state.task_state(self.workspace / 'task.md', 'frozen', 'claude')
         result = self.invoke('--task', 'task.md')
         self.assertEqual(result.returncode, 1)
         self.assertIn('stopping gate: frozen', result.stderr)
@@ -440,7 +468,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         argv = json.loads((self.workspace / 'claude.argv.json').read_text())
         self.assertEqual(argv[argv.index('--permission-mode') + 1], 'acceptEdits')
-        run_task.task_state(self.workspace / 'task.md', 'in_progress', 'claude')
+        state.task_state(self.workspace / 'task.md', 'in_progress', 'claude')
         dry = self.invoke('--task', 'task.md', '--dry-run')
         self.assertEqual(dry.returncode, 0, dry.stderr)
         self.assertIn('"--permission-mode", "acceptEdits"', dry.stdout)
@@ -510,9 +538,9 @@ class RunnerTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(command, kwargs.get('timeout'))
             return real_run(command, *args, **kwargs)
 
-        with mock.patch.object(run_task.subprocess, 'run', hung_taskkill):
+        with mock.patch.object(processes.subprocess, 'run', hung_taskkill):
             with self.assertRaises(OSError):
-                run_task.terminate_tree(child)
+                processes.terminate_tree(child)
         self.assertIsNotNone(child.poll())
 
     # A briefly locked target (sync client, editor) is retried instead of failing.
@@ -525,14 +553,14 @@ class RunnerTests(unittest.TestCase):
         release.start()
         self.addCleanup(release.cancel)
         started = time.monotonic()
-        run_task.atomic_write(target, 'new\n')
+        state.atomic_write(target, 'new\n')
         self.assertGreater(time.monotonic() - started, 0.1)
         self.assertEqual(target.read_text(), 'new\n')
         self.assertEqual([path.name for path in self.workspace.glob('.locked.md*')], [])
 
     def attempts(self):
         shared = (self.workspace / 'docs/HANDOFF.md').read_text()
-        block = shared[shared.index(run_task.START):shared.index(run_task.END)]
+        block = shared[shared.index(state.START):shared.index(state.END)]
         return json.loads(block[block.index('{'):block.rindex('}') + 1])['attempts']
 
     def write_rollout(self, *events):
@@ -542,40 +570,40 @@ class RunnerTests(unittest.TestCase):
 
     # Recorded samples: Claude utilization is a 0-1 fraction; Codex used_percent is 0-100.
     def test_recorded_claude_rate_limit_event_is_parsed(self):
-        windows = run_task.usage_from_lines(CLAUDE_STREAM.read_text().splitlines())
+        windows = quota.usage_from_lines(CLAUDE_STREAM.read_text().splitlines())
         self.assertEqual(windows, {'five_hour': {'used': 0.32, 'resets_at': 1796947200},
                                    'seven_day': {'used': 0.78, 'resets_at': 1797184800}})
-        self.assertIsNone(run_task.over_threshold(windows, 0.85, BEFORE_RESETS))
-        self.assertIn('seven_day 78%', run_task.over_threshold(windows, 0.75, BEFORE_RESETS))
+        self.assertIsNone(quota.over_threshold(windows, 0.85, BEFORE_RESETS))
+        self.assertIn('seven_day 78%', quota.over_threshold(windows, 0.75, BEFORE_RESETS))
 
     def test_recorded_codex_rollout_uses_latest_token_count(self):
-        windows = run_task.usage_from_lines(CODEX_ROLLOUT.read_text().splitlines())
+        windows = quota.usage_from_lines(CODEX_ROLLOUT.read_text().splitlines())
         self.assertEqual(windows, {'five_hour': {'used': 0.99, 'resets_at': 1796945135},
                                    'seven_day': {'used': 0.04, 'resets_at': 1797533651}})
-        self.assertIn('five_hour 99%', run_task.over_threshold(windows, 0.85, BEFORE_RESETS))
+        self.assertIn('five_hour 99%', quota.over_threshold(windows, 0.85, BEFORE_RESETS))
         # After the reset time the window counts as unused.
-        self.assertIsNone(run_task.over_threshold(windows, 0.85, 1796945135))
+        self.assertIsNone(quota.over_threshold(windows, 0.85, 1796945135))
 
     def test_codex_stdout_token_count_and_rejected_claude_window_are_parsed(self):
         stdout = {'type': 'token_count', 'rate_limits': {
             'primary': {'used_percent': 50.0, 'window_minutes': 300, 'resets_at': None}}}
-        self.assertEqual(run_task.usage_from_event(stdout), {'five_hour': {'used': 0.5, 'resets_at': None}})
+        self.assertEqual(quota.usage_from_event(stdout), {'five_hour': {'used': 0.5, 'resets_at': None}})
         rejected = {'type': 'rate_limit_event', 'rate_limit_info': {
             'status': 'rejected', 'rateLimitType': 'five_hour', 'resetsAt': LATER}}
-        self.assertEqual(run_task.usage_from_event(rejected)['five_hour']['used'], 1.0)
-        self.assertEqual(run_task.usage_from_lines(['not json rate_limit', '[]']), {})
+        self.assertEqual(quota.usage_from_event(rejected)['five_hour']['used'], 1.0)
+        self.assertEqual(quota.usage_from_lines(['not json rate_limit', '[]']), {})
 
     def test_provider_order_prefers_weekly_headroom_and_skips_spent_windows(self):
-        claude = run_task.usage_from_lines(CLAUDE_STREAM.read_text().splitlines())
-        codex = run_task.usage_from_lines(CODEX_ROLLOUT.read_text().splitlines())
+        claude = quota.usage_from_lines(CLAUDE_STREAM.read_text().splitlines())
+        codex = quota.usage_from_lines(CODEX_ROLLOUT.read_text().splitlines())
         after_codex_reset = 1796945135
         usage = {'claude': claude, 'codex': codex}
-        self.assertEqual(run_task.order_providers('claude', usage, 0.85, after_codex_reset), ['codex', 'claude'])
+        self.assertEqual(quota.order_providers('claude', usage, 0.85, after_codex_reset), ['codex', 'claude'])
         # Codex's five-hour window is spent before its reset: Claude goes first despite less weekly headroom.
-        self.assertEqual(run_task.order_providers('claude', usage, 0.85, BEFORE_RESETS), ['claude', 'codex'])
+        self.assertEqual(quota.order_providers('claude', usage, 0.85, BEFORE_RESETS), ['claude', 'codex'])
         # Unknown weekly usage keeps the requested order.
-        self.assertEqual(run_task.order_providers('claude', {'claude': {}, 'codex': codex}, 0.85,
-                                                  after_codex_reset), ['claude', 'codex'])
+        self.assertEqual(quota.order_providers('claude', {'claude': {}, 'codex': codex}, 0.85,
+                                               after_codex_reset), ['claude', 'codex'])
 
     def test_provider_over_threshold_is_not_started(self):
         self.scenario(claude='quota')
@@ -637,12 +665,12 @@ class RunnerTests(unittest.TestCase):
 
     def test_threshold_is_configurable_by_flag_and_environment(self):
         self.scenario(claude={'usage': [claude_usage(0.60, 0.10)], 'await_stop': True})
-        self.env[run_task.THRESHOLD_ENV] = '0.5'
+        self.env[quota.THRESHOLD_ENV] = '0.5'
         result = self.invoke('--task', 'task.md', '--usage-poll', '0.1')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), ['claude', 'codex'])
         for value in ('0', '1.5', 'many'):
-            self.env[run_task.THRESHOLD_ENV] = value
+            self.env[quota.THRESHOLD_ENV] = value
             self.assertEqual(self.invoke('--task', 'task.md').returncode, 2)
         self.assertEqual(self.invoke('--task', 'task.md', '--quota-threshold', '0').returncode, 2)
 
@@ -675,9 +703,9 @@ class RunnerTests(unittest.TestCase):
         run = self.workspace / 'run'
         run.mkdir()
         command = [sys.executable, '-c', 'import time; time.sleep(30)']
-        with mock.patch.object(run_task.subprocess, 'Popen', capture):
+        with mock.patch.object(processes.subprocess, 'Popen', capture):
             with self.assertRaises(OSError):
-                run_task.execute(command, '', self.workspace, run, 'claude', 30, broken_watch, poll=0.1)
+                processes.execute(command, '', self.workspace, run, 'claude', 30, broken_watch, poll=0.1)
         self.addCleanup(lambda: started[0].poll() is None and started[0].kill())
         self.assertIsNotNone(started[0].poll())
 
@@ -705,6 +733,17 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.fields()['status'], 'blocked')
         self.assertEqual(self.attempts()[0]['status'], 'failed')
         self.assertNotIn('reason', self.attempts()[0])
+
+    # QA 007: a threshold stop request must not hide an ordinary terminal failure.
+    def test_failure_after_stop_request_keeps_real_outcome(self):
+        self.scenario(claude={'usage': [claude_usage(0.95, 0.10)],
+                              'mode': 'failure', 'await_stop': True})
+        result = self.invoke('--task', 'task.md', '--usage-poll', '0.05', '--quota-grace', '5')
+        self.assertIn('asked the agent to checkpoint and stop', result.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.calls(), ['claude'])
+        self.assertEqual(self.fields()['status'], 'blocked')
+        self.assertEqual(self.attempts()[0]['status'], 'failed')
 
     # QA 005 finding 4: a cached window without a reset time cannot block a provider forever.
     def test_cached_window_without_reset_time_expires(self):
