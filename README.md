@@ -64,7 +64,8 @@ Phase 1 (independent verification, V001-V006) is implemented and awaits review; 
 are planned. Start with [ROADMAP.md](ROADMAP.md).
 
 The runtime is being ported to TypeScript before Phase 2 ([plan](ROADMAP.md#before-phase-2-typescript-port)).
-`src/` holds the ported layers; the Python runner stays the working entry point until T003. The TypeScript
+`src/` holds the ported runner (`node src/run-task.ts`, same flags and exit codes); `run_task.ps1` keeps starting
+the Python runner until T003 switches it. The TypeScript
 code needs Node 22.18+ and no runtime dependencies; `typescript` and `@types/node` are dev-only:
 
 ```sh

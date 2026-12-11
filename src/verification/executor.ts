@@ -2,11 +2,14 @@
 // Docs: references/runner.md, section "Verification gate". Task: docs/backlog/V002-executor.md.
 
 import { type ChildProcess, spawn } from 'node:child_process';
-import { accessSync, closeSync, constants, fstatSync, ftruncateSync, mkdirSync, openSync, readSync, realpathSync,
-  statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readSync, realpathSync, statSync,
+  writeFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
-import { delimiter, extname, isAbsolute, join, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
+import { resolveExecutable } from '../common/executables.ts';
 import { inside } from '../common/paths.ts';
+
+export { resolveExecutable };
 import { exited, newProcessGroup, terminateTree, waitForExit } from '../common/processes.ts';
 import type { Check } from './manifest.ts';
 
@@ -44,39 +47,6 @@ export interface RunOptions {
   outputLimit?: number;
   poll?: number;
   signal?: AbortSignal; // Abort to cancel: the check's process tree is stopped and the outcome is `cancelled`.
-}
-
-function candidates(path: string): string[] {
-  if (process.platform !== 'win32') return [path];
-  // Windows runs only PATHEXT types; an extensionless `npm` beside `npm.cmd` is a shell script.
-  const extensions = (process.env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
-    .map((item) => item.toLowerCase());
-  if (extensions.includes(extname(path).toLowerCase())) return [path];
-  return extensions.map((extension) => path + extension);
-}
-
-function runnable(path: string): boolean {
-  try {
-    if (!statSync(path).isFile()) return false;
-    if (process.platform !== 'win32') accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Find the program without consulting the runner's current directory. */
-export function resolveExecutable(program: string, cwd: string): string | null {
-  const roots = isAbsolute(program) || program.includes('/') || program.includes('\\')
-    ? [isAbsolute(program) ? program : join(cwd, program)]
-    : (process.env['PATH'] ?? process.env['Path'] ?? '').split(delimiter)
-      .filter((directory) => directory && isAbsolute(directory)).map((directory) => join(directory, program));
-  for (const root of roots) {
-    for (const candidate of candidates(root)) {
-      if (runnable(candidate)) return realpathSync.native(candidate);
-    }
-  }
-  return null;
 }
 
 function tail(log: string, size: number): string {

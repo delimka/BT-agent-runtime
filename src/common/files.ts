@@ -2,7 +2,8 @@
 // Docs: README.md, section "Code".
 
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync,
+  writeSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 export const REPLACE_RETRIES = [0.05, 0.1, 0.2, 0.4, 0.8];
@@ -43,4 +44,22 @@ export function atomicWrite(path: string, text: string): void {
   } finally {
     if (existsSync(temporary)) unlinkSync(temporary);
   }
+}
+
+/** Read UTF-8 text with universal newlines (CRLF and CR become LF), like Python's read_text. */
+export function readText(path: string, stripBom = false): string {
+  const text = readFileSync(path, 'utf8').replace(/\r\n?/g, '\n');
+  return stripBom && text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+export function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

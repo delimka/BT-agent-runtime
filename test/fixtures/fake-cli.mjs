@@ -1,0 +1,90 @@
+// A fake Claude or Codex CLI for runner tests; copied into the workspace as claude.mjs and codex.mjs.
+// The file name picks the provider; scenario.json in the working directory picks the behavior.
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { basename, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const self = fileURLToPath(import.meta.url);
+const provider = basename(self, extname(self));
+const scenario = JSON.parse(readFileSync('scenario.json', 'utf8'));
+const testCase = scenario[provider];
+const args = process.argv.slice(2);
+const print = (text) => writeSync(1, text + '\n'); // Synchronous, so nothing is lost on exit.
+const emit = (event) => print(JSON.stringify(event));
+const sleep = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+const setStatus = (status) => {
+  const text = readFileSync('task.md', 'utf8');
+  writeFileSync('task.md', text.replace('status: in_progress', 'status: ' + status));
+};
+const stopRequested = () => {
+  try {
+    return readdirSync('docs/.agent-runs').some((run) => existsSync(join('docs/.agent-runs', run, 'quota-threshold.txt')));
+  } catch {
+    return false;
+  }
+};
+
+if (args[0] === '--help') {
+  const modes = testCase.modes ?? ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
+  print('Options:\n  --permission-mode <mode>   Permission mode to use for the session\n' +
+    '                             (choices: ' + modes.map((mode) => '"' + mode + '"').join(', ') + ')');
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status') {
+  print(JSON.stringify({ loggedIn: true, authMethod: testCase.auth ?? 'claude.ai' }));
+  process.exit(0);
+}
+if (args[0] === 'login' && args[1] === 'status') {
+  print('Logged in using ' + (testCase.auth ?? 'ChatGPT'));
+  process.exit(0);
+}
+const prompt = readFileSync(0, 'utf8');
+appendFileSync('calls.txt', provider + '\n');
+writeFileSync(provider + '.received.txt', prompt);
+writeFileSync(provider + '.argv.json', JSON.stringify(args));
+const mode = testCase.mode ?? 'success';
+for (const event of testCase.usage ?? []) emit(event);
+if (testCase.rollout) {
+  const day = join(process.env.CODEX_HOME, 'sessions', '2026', '12', '10');
+  mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, 'rollout-run.jsonl'), testCase.rollout.map((event) => JSON.stringify(event) + '\n').join(''));
+}
+if (testCase.await_stop) {
+  // Behave like an agent: finish the step, checkpoint, set waiting_for_quota and end the session.
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline && !stopRequested()) sleep(0.05);
+  // A configured failure still fails after acknowledging the stop request.
+  if (stopRequested() && mode !== 'failure') {
+    setStatus('waiting_for_quota');
+    emit(provider === 'claude' ? { type: 'result', is_error: false, subtype: 'success' } : { type: 'turn.completed' });
+    process.exit(0);
+  }
+}
+for (const [name, text] of Object.entries(testCase.write_files ?? {})) writeFileSync(name, text); // Edits it should not make.
+if ('set_status' in testCase) setStatus(testCase.set_status);
+if (testCase.remove_lock) unlinkSync('docs/.agent-runs/runner.lock');
+if (mode === 'custom') {
+  for (const event of testCase.stdout ?? []) emit(event);
+  writeSync(2, testCase.stderr ?? '');
+  process.exit(testCase.exit ?? 1);
+}
+if (mode === 'timeout') sleep(20);
+if (mode === 'approval' || mode === 'approval_timeout') setStatus('waiting_for_approval');
+if (mode === 'approval_timeout') sleep(20);
+if (mode === 'quota' || mode === 'approval') {
+  if (provider === 'claude') {
+    emit({ type: 'assistant', error: 'rate_limit' });
+    emit({ type: 'result', is_error: true, subtype: 'error_during_execution', result: "You've hit your 5-hour limit" });
+  } else {
+    emit({ type: 'turn.failed', error: { code: 'usage_limit_reached' } });
+  }
+  process.exit(1);
+}
+if (mode === 'failure') {
+  emit({ type: 'error', message: 'permission denied' });
+  process.exit(1);
+}
+if (mode === 'retry') emit({ type: 'system', subtype: 'api_retry', error: 'rate_limit' });
+emit({ type: 'item.completed', item: { type: 'agent_message', text: 'A test includes usage limit reached text.' } });
+setStatus('review');
+emit(provider === 'claude' ? { type: 'result', is_error: false, subtype: 'success' } : { type: 'turn.completed' });

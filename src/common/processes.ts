@@ -36,10 +36,11 @@ function killGroup(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-export async function terminateTree(child: ChildProcess): Promise<void> {
+/** Stop `child` and its descendants. `taskkill` is replaceable only so tests can make it fail. */
+export async function terminateTree(child: ChildProcess, taskkill = 'taskkill'): Promise<void> {
   if (exited(child) || child.pid === undefined) return;
   if (process.platform === 'win32') {
-    const result = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { timeout: 15000, windowsHide: true });
+    const result = spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], { timeout: 15000, windowsHide: true });
     const denied = result.error !== undefined || result.status !== 0;
     if (denied && !exited(child)) {
       child.kill();
