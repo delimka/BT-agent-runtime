@@ -29,10 +29,15 @@ def main(argv=None):
                         help='Seconds the agent gets to finish its step after the threshold (default 900)')
     parser.add_argument('--usage-poll', type=float, default=USAGE_POLL_SECONDS,
                         help='Seconds between usage checks during a run (default 15)')
+    parser.add_argument('--verify-manifest', type=Path,
+                        help='Owner-controlled check manifest outside the workspace and every --write-dir; '
+                             'a review request then stands only after these checks pass')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--init', action='store_true')
     mode.add_argument('--doctor', action='store_true')
     mode.add_argument('--dry-run', action='store_true')
+    mode.add_argument('--check-evidence', action='store_true',
+                      help='Check that the newest evidence for --task still matches the workspace')
     args = parser.parse_args(argv)
     if args.timeout <= 0:
         parser.error('--timeout must be positive')

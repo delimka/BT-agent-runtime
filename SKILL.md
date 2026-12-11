@@ -23,7 +23,8 @@ authentication, permission and network failures require diagnosis rather than an
 
 Update the narrative sections of the shared document; leave its generated `agent-run` block to the runner.
 After switching providers inspect existing changes and surviving background processes before repeating work.
-Never report a previous agent's test result as a test you ran yourself.
+Never report a previous agent's test result as a test you ran yourself. With `--verify-manifest` the runner
+runs the owner's checks before a `review` status stands; see the runner reference.
 
 The runner does not attach to an already open interactive terminal. Start a task through it to enable
 automatic fallback. Manual continuation uses the same documents.

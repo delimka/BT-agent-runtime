@@ -1,6 +1,6 @@
 ---
 id: V004
-status: planned
+status: in_review
 depends_on: [V002, V003]
 ---
 # V004: Evidence records
@@ -14,3 +14,6 @@ Work:
 
 Done when a result can be traced to its exact inputs and interrupted writes cannot create a valid pass.
 Keep persistence and validation in `agent_handoff/verification/report.py`.
+
+Status 2026-12-11: Implemented in `verification/report.py`: atomic writes, a content digest and a verdict recomputed on
+validation. The digest detects corruption, not deliberate rewriting. Tests: `EvidenceTests`.

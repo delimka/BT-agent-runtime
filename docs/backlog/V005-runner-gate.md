@@ -1,6 +1,6 @@
 ---
 id: V005
-status: planned
+status: in_review
 depends_on: [V001, V002, V003, V004]
 ---
 # V005: Runner verification gate
@@ -15,3 +15,6 @@ Work:
 
 Done when a successful agent exit with failing checks is rejected, a valid result reaches review and
 an edit after checks invalidates it. Other approval stops must not silently execute extra commands.
+
+Status 2026-12-11: Implemented through `verification/gate.py` and `application.py`, opt-in with `--verify-manifest`, plus
+`--check-evidence`. Tests: `RunnerGateTests`.

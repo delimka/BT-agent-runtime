@@ -83,6 +83,8 @@ if case.get('await_stop'):
         print(json.dumps({'type': 'result', 'is_error': False, 'subtype': 'success'}
                          if provider == 'claude' else {'type': 'turn.completed'}))
         sys.exit(0)
+for name, text in case.get('write_files', {}).items():
+    Path(name).write_text(text)  # An agent editing code or a file it should not touch.
 if 'set_status' in case:
     task = Path('task.md')
     task.write_text(task.read_text().replace('status: in_progress', 'status: ' + case['set_status']))

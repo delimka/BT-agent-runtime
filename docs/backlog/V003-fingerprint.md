@@ -1,6 +1,6 @@
 ---
 id: V003
-status: planned
+status: in_review
 depends_on: [V001]
 ---
 # V003: Workspace fingerprint
@@ -14,3 +14,6 @@ Work:
 
 Done when clean/dirty trees, changed untracked inputs, repository mismatch and changes during a check
 are detected reproducibly. Keep the implementation in `agent_handoff/verification/fingerprint.py`.
+
+Status 2026-12-11: Implemented in `verification/fingerprint.py`: HEAD, every index entry, changed/untracked content, the
+manifest digest and exclusions (the task file is always excluded). Tests: `FingerprintTests`.

@@ -1,14 +1,15 @@
 # Runtime roadmap
 
-Phase 0 is complete: the runner is modular, file-backed and quota-aware. The last runtime change had
-60 passing fake-CLI tests. This ownership/backlog update does not add runtime behavior or rerun that suite.
+Phase 0 is complete: the runner is modular, file-backed and quota-aware. Phase 1 is implemented and awaits
+review and a Linux run (details below).
 
 ## Repository boundary
 
 | Work | Owner |
 |---|---|
 | Providers, quota, process lifecycle and task state | BT-agent-runtime |
-| Verification, recovery, generic workflow mechanisms and MCP server | BT-agent-runtime; planned |
+| Verification | BT-agent-runtime; implemented, in review |
+| Recovery, generic workflow mechanisms and MCP server | BT-agent-runtime; planned |
 | Developer/QA/design roles, app requirements and studio approval policy | BT Labs |
 | Runtime snapshot adoption and studio integration | BT Labs |
 
@@ -16,22 +17,32 @@ Phase 0 is complete: the runner is modular, file-backed and quota-aware. The las
 
 A successful agent exit and a task set to `review` do not prove required checks passed.
 The gate will handle a review request separately, run trusted checks, bind evidence to the code examined
-and preserve all other approval stops. No verification modules exist yet.
+and preserve all other approval stops. The gate is opt-in through `--verify-manifest`; without it a
+`review` status is recorded as before and remains unverified.
 
 | Task | Deliverable | Depends on | Status |
 |---|---|---|---|
-| [V001](docs/backlog/V001-manifest.md) | Trusted manifest and schema | Current runtime | Planned |
-| [V002](docs/backlog/V002-executor.md) | Bounded check executor | V001 | Planned |
-| [V003](docs/backlog/V003-fingerprint.md) | Git workspace fingerprint | V001 | Planned |
-| [V004](docs/backlog/V004-evidence.md) | Versioned evidence records | V002, V003 | Planned |
-| [V005](docs/backlog/V005-runner-gate.md) | Review gate integration | V001-V004 | Planned |
-| [V006](docs/backlog/V006-regressions.md) | Failure and regression coverage | V005 | Planned |
+| [V001](docs/backlog/V001-manifest.md) | Trusted manifest and schema | Current runtime | Implemented; in review |
+| [V002](docs/backlog/V002-executor.md) | Bounded check executor | V001 | Implemented; in review |
+| [V003](docs/backlog/V003-fingerprint.md) | Git workspace fingerprint | V001 | Implemented; in review |
+| [V004](docs/backlog/V004-evidence.md) | Versioned evidence records | V002, V003 | Implemented; in review |
+| [V005](docs/backlog/V005-runner-gate.md) | Review gate integration | V001-V004 | Implemented; in review |
+| [V006](docs/backlog/V006-regressions.md) | Failure and regression coverage | V005 | Windows run; Linux pending |
 
 After V006 is validated, BT Labs adopts a reviewed commit through
 [V007](https://github.com/delimka/BT-labs/blob/main/docs/engineering/backlog/V007-runtime-integration.md).
 
-The intended package is `agent_handoff/verification/` with `manifest.py`, `executor.py`,
-`fingerprint.py` and `report.py`. `application.py` calls that package; it does not duplicate its rules.
+The package is `agent_handoff/verification/`: `manifest.py`, `executor.py`, `fingerprint.py`, `report.py`
+and `gate.py`, which sequences them for one review request. `application.py` calls `gate.py`; it does not
+duplicate the package's rules.
+
+V006 results (2026-12-11, Windows 11, Python 3.11.0): 92 tests passed, 1 skipped (symbolic links not
+permitted for this account). Nine faults were restored one at a time in a copy of the package: skipping
+the gate, not comparing evidence freshness, not checking the manifest location, ignoring a manifest edit,
+not fingerprinting untracked files, ignoring changes during checks, not checking the evidence digest,
+trusting the stored result and not enforcing check timeouts. Each one made targeted tests fail; the
+unmodified copy passed. Linux and Python 3.10 have not been run. CI covers them on the next push.
+The outcomes still need owner review before a commit is selected for V007.
 
 ## Later phases
 

@@ -12,10 +12,12 @@ third-party Python dependencies or direct model API calls.
 - Watches reported quota usage and requests a checkpoint at the configured threshold.
 - Tries the other provider once after a quota stop. Ordinary failures stop for diagnosis.
 - Writes state atomically, locks the handoff directory and manages its own child processes.
+- With `--verify-manifest`, runs owner-defined checks when an agent requests `review` and keeps the
+  review only if they pass on the exact workspace they examined (see the runner guide).
 
 The runtime does not attach to an existing editor chat. A real automatic switch on an exhausted
-subscription is still unverified. The current suite contains 60 fake-CLI tests; those do not establish
-real-provider behavior. Usage event formats can change between CLI versions.
+subscription is still unverified. The current suite contains 92 fake-CLI and fake-check tests; those do not
+establish real-provider behavior. Usage event formats can change between CLI versions.
 
 ## Use it
 
@@ -51,22 +53,24 @@ CLI/PowerShell entry points stay compatible.
 | [state.py](scripts/agent_handoff/state.py) | Task files, checkpoints and locks |
 | [quota.py](scripts/agent_handoff/quota.py) | Usage, thresholds and provider order |
 | [events.py](scripts/agent_handoff/events.py) | Terminal error classification |
+| [verification/](scripts/agent_handoff/verification/) | Trusted manifest, check executor, workspace fingerprint, evidence and the review gate |
 
 ## Ownership and next work
 
 This repository is the source of runtime code. [BT Labs](https://github.com/delimka/BT-labs) uses a pinned
 copy and owns its app-development roles, skills and studio workflow. Runtime changes start here.
 
-Verification, validated recovery and MCP are planned. Start with [ROADMAP.md](ROADMAP.md) and
-[V001](docs/backlog/V001-manifest.md); the Verification Engine is not implemented yet.
+Phase 1 (independent verification, V001-V006) is implemented and awaits review; validated recovery and MCP
+are planned. Start with [ROADMAP.md](ROADMAP.md).
 
-To run the existing suite:
+To run the suite:
 
 ```sh
 python -B -m unittest discover -s scripts -p "test_*.py"
 ```
 
-Tests were not run for this ownership/backlog update. Earlier results are in
+Phase 1 results: 92 tests passed with 1 skip (symbolic links not permitted) on Windows 11, Python 3.11.0,
+on 2026-12-11. Linux has not been run for this change. Earlier results are in
 [Actions](https://github.com/delimka/BT-agent-runtime/actions).
 
 MIT. See [LICENSE](LICENSE).

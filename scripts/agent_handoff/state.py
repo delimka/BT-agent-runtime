@@ -14,6 +14,8 @@ START = '<!-- agent-run:start -->'
 END = '<!-- agent-run:end -->'
 # Allowlist: every other status (review, waiting_for_approval, parked, custom gates...) stops the runner.
 RUNNABLE = {'todo', 'in_progress', 'waiting_for_quota'}
+# An agent's request for review; with a verification manifest it stands only after trusted checks pass.
+REVIEW = 'review'
 REPLACE_RETRIES = (0.05, 0.1, 0.2, 0.4, 0.8)
 
 

@@ -6,6 +6,7 @@ param(
     [ValidateSet('acceptEdits', 'auto', 'dontAsk', 'manual', 'default', 'plan')][string]$ClaudeMode,
     [double]$Timeout = 0,
     [double]$QuotaThreshold = 0,
+    [string]$VerifyManifest,
     [switch]$DryRun
 )
 
@@ -17,6 +18,7 @@ if ($Timeout -gt 0) { $runnerArguments += @('--timeout', [string]$Timeout) }
 if ($QuotaThreshold -gt 0) {
     $runnerArguments += @('--quota-threshold', $QuotaThreshold.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
+if ($VerifyManifest) { $runnerArguments += @('--verify-manifest', $VerifyManifest) }
 if ($DryRun) { $runnerArguments += '--dry-run' }
 & python @runnerArguments
 exit $LASTEXITCODE
