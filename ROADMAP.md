@@ -32,10 +32,11 @@ and preserve all other approval stops. The gate is opt-in through `--verify-mani
 After V006 is validated, BT Labs adopts a reviewed commit through
 [V007](https://github.com/delimka/BT-labs/blob/main/docs/engineering/backlog/V007-runtime-integration.md).
 
-The package is `scripts/verification/`, separate from `agent_handoff`: `manifest.py`, `executor.py`,
-`fingerprint.py`, `report.py` and `gate.py`, which sequences them for one review request. It uses
-`scripts/runtime_common/` for process groups, atomic writes, path checks and digests, and never imports
-`agent_handoff`. `application.py` calls `gate.py`; it does not duplicate the package's rules.
+Phase 1 was built in Python; since T003 it lives in `src/verification/`, separate from the runner:
+`manifest.ts`, `executor.ts`, `fingerprint.ts`, `report.ts` and `gate.ts`, which sequences them for one review
+request. It uses `src/common/` for process groups, atomic writes, path checks and digests, and never imports
+`src/runner/`. `application.ts` calls `gate.ts`; it does not duplicate the layer's rules. The V001-V006 records
+below and in the backlog name the Python files of that time.
 
 V006 results (2026-12-11, Windows 11, Python 3.11.0): 92 tests passed, 1 skipped (symbolic links not
 permitted for this account). Nine faults were restored one at a time in a copy of the package: skipping
@@ -73,9 +74,9 @@ Codex already run on Node, and the MCP SDK (Phase 5) is first-class in TypeScrip
 |---|---|---|---|
 | [T001](docs/backlog/T001-typescript-core.md) | Toolchain, shared infrastructure, verification | V006 | Done |
 | [T002](docs/backlog/T002-typescript-runner.md) | Runner with the same flags and rules | T001 | Done |
-| [T003](docs/backlog/T003-typescript-switch.md) | Switch entry points, remove Python, BT Labs adoption | T002 | Next |
+| [T003](docs/backlog/T003-typescript-switch.md) | Switch entry points, remove Python, BT Labs adoption | T002 | Runtime done; BT Labs next |
 
-Behavior and file formats stay the same; the Python suite is the parity reference until T003.
+Behavior and file formats stayed the same; the Python suite was the parity reference until T003 removed it.
 
 ## Later phases
 

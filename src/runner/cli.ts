@@ -1,5 +1,6 @@
 // Command line for one approved file-backed task with bounded Claude/Codex quota fallback.
-// The flags and exit codes match the Python runner. Docs: references/runner.md.
+// Flags and exit codes are a compatibility contract, unchanged from the earlier Python runner.
+// Docs: references/runner.md.
 
 import { type RunArgs, run } from './application.ts';
 import { InterruptedError } from './processes.ts';

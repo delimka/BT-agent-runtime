@@ -1,3 +1,0 @@
-{"type":"system","subtype":"init","session_id":"00000000-0000-0000-0000-000000000000"}
-{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","unifiedWindows":{"five_hour":{"utilization":0.32,"resetsAt":1796947200,"status":"allowed"},"seven_day":{"utilization":0.78,"resetsAt":1797184800,"status":"allowed_warning","surpassedThreshold":0.75}}}}
-{"type":"result","is_error":false,"subtype":"success","result":"done"}

@@ -49,7 +49,7 @@ const SETTINGS: Record<string, 'claudeCli' | 'codexCli' | 'claudeMode'> = {
 
 const other = (provider: Provider): Provider => (provider === 'claude' ? 'codex' : 'claude');
 const cli = (args: RunArgs, provider: Provider) => (provider === 'claude' ? args.claudeCli : args.codexCli);
-/** Python's json.dumps(list): the same spacing as the Python runner printed. */
+/** The spacing of Python's json.dumps(list), which earlier runners printed. */
 const jsonList = (items: string[]) => '[' + items.map((item) => JSON.stringify(item)).join(', ') + ']';
 
 function loadSettings(args: RunArgs, path: string): void {

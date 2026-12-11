@@ -13,7 +13,8 @@ test('lower layers do not import higher ones', () => {
   for (const [layer, forbidden] of Object.entries(FORBIDDEN)) {
     for (const file of readdirSync(join(SOURCE, layer)).filter((name) => name.endsWith('.ts'))) {
       const text = readFileSync(join(SOURCE, layer, file), 'utf8');
-      for (const [, target] of text.matchAll(/^\s*(?:import|export)[^'"]*from\s+'([^']+)'/gm)) {
+      // Static imports and re-exports (with or without bindings) and dynamic import().
+      for (const [, target] of text.matchAll(/(?:\bfrom\s+|\bimport\s*\(?\s*)'([^']+)'/g)) {
         const parts = target!.split('/');
         assert.ok(!(parts[0] === '..' && forbidden.includes(parts[1]!)), layer + '/' + file + ' imports ' + target);
       }

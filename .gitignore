@@ -1,7 +1,3 @@
-# Python caches embed absolute local paths
-__pycache__/
-*.py[cod]
-
 # Runner state if the runner is pointed at this folder
 docs/HANDOFF.md
 .agent-runs/

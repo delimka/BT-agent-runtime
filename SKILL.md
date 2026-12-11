@@ -14,7 +14,7 @@ For a new workspace use `assets/HANDOFF.md`. Preserve an existing document and i
 project state and run logs outside a distributed skill package.
 
 For automatic Claude/Codex fallback, read [references/runner.md](references/runner.md) and use
-`scripts/run_task.py`. It runs installed CLIs, requires subscription authentication, preserves permission
+`src/run-task.ts` (Node.js 22.18+). It runs installed CLIs, requires subscription authentication, preserves permission
 checks, and tries each provider at most once. It switches when a provider's reported usage reaches a threshold
 (default 85% of the 5-hour or weekly window) after the agent checkpoints and sets `waiting_for_quota`, and
 after a provider quota failure. In a session started by hand, do the same yourself: when usage nears the
@@ -32,9 +32,7 @@ automatic fallback. Manual continuation uses the same documents.
 This folder is the whole skill: instructions, template, runner and tests. Never write project state, run
 logs, local runner settings or credentials into it. If you copy or archive it for someone else:
 
-1. Delete every `__pycache__/` directory and `*.pyc` file recursively. Compiled caches embed the absolute
-   path of the machine that ran the tests. Run the tests with `python -B` to avoid creating them.
-2. Include only `SKILL.md`, `agents/`, `assets/`, `references/`, `scripts/*.py`, `scripts/*.ps1`,
-   the complete `scripts/agent_handoff/`, `scripts/verification/` and `scripts/runtime_common/` Python
-   packages, `scripts/fixtures/` and the repository's top-level documentation and license.
-3. Search the result for usernames, home-directory paths and email addresses before sharing.
+1. Include only `SKILL.md`, `agents/`, `assets/`, `references/`, `scripts/run_task.ps1`, `package.json`,
+   the complete `src/` and `test/` folders and the repository's top-level documentation and license.
+   Leave out `node_modules/`; it holds only type-checking tools.
+2. Search the result for usernames, home-directory paths and email addresses before sharing.

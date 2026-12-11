@@ -1,7 +1,7 @@
 # Local runner
 
-Requires Python 3.10+, Git and installed Claude Code/Codex CLIs. There are no Python dependencies, hosted
-services or direct model API calls. Sign in to the CLIs with Claude and ChatGPT subscriptions first.
+Requires Node.js 22.18+, Git and installed Claude Code/Codex CLIs. Node runs the TypeScript sources directly;
+there is no build step, no runtime dependency, no hosted service and no direct model API call. Sign in to the CLIs with Claude and ChatGPT subscriptions first.
 The runner verifies login mode and refuses API-key authentication. It also refuses a set
 `OPENAI_API_KEY`, `CODEX_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a
 Bedrock/Vertex/Foundry switch, because these can route a run to metered billing. Values are never printed.
@@ -9,14 +9,14 @@ Bedrock/Vertex/Foundry switch, because these can route a run to metered billing.
 Install the skill folder into the agent's supported skills directory (Claude Code: `~/.claude/skills/` or a
 project's `.claude/skills/`; Codex: `~/.agents/skills/` or a repository's `.agents/skills/`), or keep it in a
 repository and refer to `SKILL.md` directly. Its resources resolve relative to the skill folder, not the
-author's computer. Copy the complete `scripts/agent_handoff/`, `scripts/verification/` and `scripts/runtime_common/` Python
-packages alongside `scripts/run_task.py`; a top-level `scripts/*.py` glob alone omits the runtime modules. Include `assets/`
-for workspace initialization and preserve the rest of the skill as listed in `SKILL.md`.
+author's computer. Copy the complete `src/` folder and `package.json` (it marks the sources as ES modules); a
+partial copy fails at import. Include `assets/` for workspace initialization and preserve the rest of the skill as
+listed in `SKILL.md`.
 
 From a project directory initialize the shared document and private log exclusions once:
 
 ```sh
-python /path/to/agent-handoff/scripts/run_task.py --init
+node /path/to/agent-handoff/src/run-task.ts --init
 ```
 
 This creates `docs/HANDOFF.md` only if missing and adds it and `docs/.agent-runs/` to `.gitignore`.
@@ -27,7 +27,7 @@ after meaningful changes.
 Run one approved task:
 
 ```sh
-python /path/to/agent-handoff/scripts/run_task.py --task tasks/001-build.md --start claude
+node /path/to/agent-handoff/src/run-task.ts --task tasks/001-build.md --start claude
 ```
 
 `--workspace` defaults to the current directory; `--handoff` defaults to `docs/HANDOFF.md`. The task must be a
@@ -41,11 +41,13 @@ Options:
 - `--dry-run`: validate paths and print commands without model calls or file changes.
 - `--doctor`: check installed CLIs and subscription authentication without model calls.
 - `--claude-cli` / `--codex-cli`: select an installed executable when PATH points to another version.
-  Windows npm `.cmd` shims use the companion PowerShell script without shell command interpolation.
+  Windows npm `.cmd` shims use the companion PowerShell script without shell command interpolation; a `.js`,
+  `.mjs` or `.cjs` entry point runs with the same Node.js as the runner.
   These paths and `claude_mode` may also live in private `docs/agent-runner.local.json`; explicit flags win.
   Use `--settings` for another workspace-relative JSON location. Keep this customer configuration out of the
   distributable package. `scripts/run_task.ps1` is a Windows convenience launcher with task, start,
-  write-dir, timeout, Claude-mode, verify-manifest, verify-root and check-evidence flags.
+  write-dir, timeout, Claude-mode, verify-manifest, verify-root and check-evidence flags; it checks the Node
+  version and starts `src/run-task.ts`.
 - `--write-dir`: explicitly add a working directory when task files and app code are in different repositories.
 - `--claude-mode`: Claude permission mode, always passed explicitly so a user-level default is never
   inherited. Default `acceptEdits` (file edits in the workspace and `--add-dir` paths; other tools need
@@ -114,8 +116,9 @@ Verification gate. A successful CLI exit and a task set to `review` do not show 
   "schema": "agent-handoff/verification-manifest",
   "version": 1,
   "checks": [
-    {"id": "unit", "argv": ["python", "-m", "unittest"], "cwd": ".", "timeout_seconds": 600},
-    {"id": "lint", "argv": ["ruff", "check", "."], "timeout_seconds": 120, "expect_exit_code": 0}
+    {"id": "unit", "argv": ["node", "--test"], "cwd": ".", "timeout_seconds": 600},
+    {"id": "typecheck", "argv": ["node", "node_modules/typescript/bin/tsc", "--noEmit"], "timeout_seconds": 120,
+     "expect_exit_code": 0}
   ],
   "exclude": ["coverage.xml", "reports/"]
 }
@@ -146,7 +149,7 @@ Verification gate. A successful CLI exit and a task set to `review` do not show 
 - The fingerprint is taken before and after the checks. Evidence goes to `<run>/verification/evidence.json`
   with per-check logs beside it. That evidence is read back and compared with a fresh fingerprint.
 - Any completion claim counts as a review request, whatever its case or spelling (`review`, `Done`,
-  `ready-for-review`, `completed`, `approved` and similar; see `COMPLETION_CLAIMS` in `state.py`).
+  `ready-for-review`, `completed`, `approved` and similar; see `COMPLETION_CLAIMS` in `src/runner/state.ts`).
 - Only if every check passed, nothing changed and the manifest was not edited during the run does the task
   get `review`. The checkpoint then says `review_verified`. Otherwise the task becomes `blocked`, with
   `verification_failed` or `verification_cancelled` (exit 1 or 130). The runner does not switch providers
@@ -168,11 +171,12 @@ Without `--verify-manifest` the runner behaves as before and a `review` status i
 Verify without model calls:
 
 ```sh
-python -B -m unittest discover -s /path/to/agent-handoff/scripts -p "test_*.py" -v
+cd /path/to/agent-handoff
+node --test "test/**/*.test.ts"
 ```
 
 Tests launch fake local CLI processes and exercise file updates and switching without consuming account
-quota. `-B` keeps `__pycache__` (which embeds local absolute paths) out of the package folder. Real account-to-account fallback must be reported separately if exercised.
+quota. Real account-to-account fallback must be reported separately if exercised.
 
 References checked 2026-12-09: [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive/),
 [Claude programmatic use](https://code.claude.com/docs/en/headless),

@@ -341,6 +341,15 @@ describe('terminal events', () => {
     assert.equal(w.fields().status, 'blocked');
   });
 
+  test('transcript text mentioning a limit is not quota', () => {
+    const transcript = { type: 'item.completed', item: { type: 'agent_message', text: "You've hit your usage limit" } };
+    assert.equal(classify([transcript]), 'failed');
+    assert.equal(classify([{ type: 'assistant', message: { content: [{ type: 'text', text: '5-hour limit reached' }] } }]),
+      'failed');
+    // Text after the terminal failure does not relabel it either.
+    assert.equal(classify([{ type: 'turn.failed', error: { code: 'server_error' } }, transcript]), 'failed');
+  });
+
   test('only the final stderr line is classified', () => {
     assert.equal(classify([], "ERROR: You've hit your usage limit. Try again later.\n"), 'quota');
     assert.equal(classify([], "You've hit your usage limit\nERROR: build failed\n"), 'failed');

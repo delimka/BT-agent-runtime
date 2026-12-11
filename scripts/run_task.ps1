@@ -12,7 +12,13 @@ param(
     [switch]$CheckEvidence
 )
 
-$runnerArguments = @((Join-Path $PSScriptRoot 'run_task.py'), '--workspace', $Workspace,
+# Node.js 22.18+ runs the TypeScript sources directly; older versions cannot strip types without flags.
+$node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $node) { throw 'Node.js 22.18 or later is required; install it and reopen the terminal.' }
+$nodeVersion = [version](& $node.Source -p 'process.versions.node')
+if ($nodeVersion -lt [version]'22.18.0') { throw "Node.js 22.18 or later is required; found $nodeVersion." }
+
+$runnerArguments = @((Join-Path $PSScriptRoot '..\src\run-task.ts'), '--workspace', $Workspace,
     '--task', $Task, '--start', $Start)
 foreach ($directory in $WriteDir) { $runnerArguments += @('--write-dir', $directory) }
 if ($ClaudeMode) { $runnerArguments += @('--claude-mode', $ClaudeMode) }
@@ -24,5 +30,5 @@ if ($VerifyManifest) { $runnerArguments += @('--verify-manifest', $VerifyManifes
 if ($VerifyRoot) { $runnerArguments += @('--verify-root', $VerifyRoot) }
 if ($DryRun) { $runnerArguments += '--dry-run' }
 if ($CheckEvidence) { $runnerArguments += '--check-evidence' }
-& python @runnerArguments
+& $node.Source @runnerArguments
 exit $LASTEXITCODE
