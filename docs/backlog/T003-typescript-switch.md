@@ -1,6 +1,6 @@
 ---
 id: T003
-status: in_progress
+status: done
 depends_on: [T002]
 ---
 # T003: Switch entry points and remove Python
@@ -27,4 +27,11 @@ an unlisted permission mode accepted, the grace period not enforced, a non-exclu
 accepted, a task escaping the workspace, transcript text counted as quota). The first run caught 25 of 27; the
 unmodified copy passed. The two survivors were test gaps: the layer test missed a bare `import '...'`, and no
 test had agent text mentioning a limit after the terminal failure. Both tests were strengthened; rerun, both
-faults fail their tests and the baseline passes. 103 tests (2 platform skips) pass locally.
+faults fail their tests and the baseline passes. 103 tests (2 platform skips) pass locally; CI run 48810704445
+(commit 659094a) passed on Node 22.18 and 24, Windows and Ubuntu.
+
+BT Labs adopted 659094a in commit 75266e6. Its sync script selects `src/`, `test/` and `package.json` and still
+recognizes the old Python layout so `--update` could delete it; the sync script itself is BT Labs tooling and
+remains Python. The snapshot suite passed 103 tests (2 platform skips) on Windows / Node 24.19.0 and in BT Labs
+CI (Windows / Node 22.18, Ubuntu / Node 24). The V007 studio cases, rerun on the real app checks with fake
+providers, gave the same results as on the Python runtime, and `run-task.ps1 -DryRun` behaved as before.
