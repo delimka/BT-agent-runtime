@@ -13,7 +13,7 @@ Work:
 - Recompute after checks; edits to an input invalidate the result.
 
 Done when clean/dirty trees, changed untracked inputs, repository mismatch and changes during a check
-are detected reproducibly. Keep the implementation in `agent_handoff/verification/fingerprint.py`.
+are detected reproducibly. Keep the implementation in `scripts/verification/fingerprint.py`.
 
-Status 2026-12-11: Implemented in `verification/fingerprint.py`: HEAD, every index entry, changed/untracked content, the
+Status 2026-12-11: Implemented in `scripts/verification/fingerprint.py`: HEAD, every index entry, changed/untracked content, the
 manifest digest and exclusions (the task file is always excluded). Tests: `FingerprintTests`.

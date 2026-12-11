@@ -13,7 +13,7 @@ Work:
 - Validate paths, unknown fields, duplicates and unsupported versions before execution.
 
 Done when valid examples load and malformed/untrusted manifests fail closed. No checks run while parsing.
-Keep parsing in `agent_handoff/verification/manifest.py`. Record the manifest digest for later evidence.
+Keep parsing in `scripts/verification/manifest.py`. Record the manifest digest for later evidence.
 
-Status 2026-12-11: Implemented in `verification/manifest.py`: JSON schema version 1, location outside the workspace,
+Status 2026-12-11: Implemented in `scripts/verification/manifest.py`: JSON schema version 1, location outside the workspace,
 repository and `--write-dir` paths, and a digest of the exact bytes parsed. Tests: `ManifestTests`, `TrustedManifestTests`.

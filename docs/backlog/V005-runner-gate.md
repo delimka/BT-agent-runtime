@@ -16,5 +16,5 @@ Work:
 Done when a successful agent exit with failing checks is rejected, a valid result reaches review and
 an edit after checks invalidates it. Other approval stops must not silently execute extra commands.
 
-Status 2026-12-11: Implemented through `verification/gate.py` and `application.py`, opt-in with `--verify-manifest`, plus
+Status 2026-12-11: Implemented through `scripts/verification/gate.py` and `application.py`, opt-in with `--verify-manifest`, plus
 `--check-evidence`. Tests: `RunnerGateTests`.

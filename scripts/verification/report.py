@@ -8,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from ..state import atomic_write, now
+from agent_handoff.state import atomic_write, now
 from .executor import PASSED
 
 SCHEMA = 'agent-handoff/verification-evidence'

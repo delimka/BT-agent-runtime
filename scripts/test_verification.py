@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 import run_task  # noqa: E402
 import test_run_task as runner_fixture  # noqa: E402
 from agent_handoff import providers, quota, state  # noqa: E402
-from agent_handoff.verification import executor, fingerprint, gate, manifest, report  # noqa: E402
+from verification import executor, fingerprint, gate, manifest, report  # noqa: E402
 
 # A trusted check. argv: action, marker file outside the workspace, then action arguments. cwd: workspace.
 CHECK = r'''

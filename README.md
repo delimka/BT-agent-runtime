@@ -53,7 +53,7 @@ CLI/PowerShell entry points stay compatible.
 | [state.py](scripts/agent_handoff/state.py) | Task files, checkpoints and locks |
 | [quota.py](scripts/agent_handoff/quota.py) | Usage, thresholds and provider order |
 | [events.py](scripts/agent_handoff/events.py) | Terminal error classification |
-| [verification/](scripts/agent_handoff/verification/) | Trusted manifest, check executor, workspace fingerprint, evidence and the review gate |
+| [verification/](scripts/verification/) | Trusted manifest, check executor, workspace fingerprint, evidence and the review gate |
 
 ## Ownership and next work
 

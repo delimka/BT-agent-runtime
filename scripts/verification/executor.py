@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from ..processes import terminate_tree
+from agent_handoff.processes import terminate_tree
 
 OUTPUT_LIMIT_BYTES = 8 * 1024 * 1024
 DIAGNOSTIC_BYTES = 4096

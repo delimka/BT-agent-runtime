@@ -16,8 +16,8 @@ from .quota import STOP_FILE, observed_usage, order_providers, over_threshold, s
 from .state import (
     REVIEW, RUNNABLE, atomic_write, checkpoint, frontmatter, initialize, now, runner_lock, task_state, within,
 )
-from .verification import gate, report
-from .verification.manifest import load_trusted
+from verification import gate, report
+from verification.manifest import load_trusted
 
 
 def review_unverified(task, handoff, run_dir, provider, attempts, reason):

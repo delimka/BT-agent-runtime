@@ -13,7 +13,7 @@ Work:
 - Validate evidence before reuse. Missing, corrupt or stale records cannot establish a pass.
 
 Done when a result can be traced to its exact inputs and interrupted writes cannot create a valid pass.
-Keep persistence and validation in `agent_handoff/verification/report.py`.
+Keep persistence and validation in `scripts/verification/report.py`.
 
-Status 2026-12-11: Implemented in `verification/report.py`: atomic writes, a content digest and a verdict recomputed on
+Status 2026-12-11: Implemented in `scripts/verification/report.py`: atomic writes, a content digest and a verdict recomputed on
 validation. The digest detects corruption, not deliberate rewriting. Tests: `EvidenceTests`.
