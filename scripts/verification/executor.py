@@ -48,11 +48,16 @@ class CheckResult:
 
 
 def _candidates(path):
-    yield path
-    if os.name == 'nt' and not path.suffix:
-        for extension in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(os.pathsep):
-            if extension:
-                yield path.with_name(path.name + extension.lower())
+    if os.name != 'nt':
+        yield path
+        return
+    # Windows runs only PATHEXT types; an extensionless `npm` beside `npm.cmd` is a shell script.
+    extensions = [item.lower() for item in os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if item]
+    if path.suffix.lower() in extensions:
+        yield path
+    else:
+        for extension in extensions:
+            yield path.with_name(path.name + extension)
 
 
 def _runnable(path):

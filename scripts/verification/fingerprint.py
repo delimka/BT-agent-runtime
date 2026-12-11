@@ -36,7 +36,8 @@ class Fingerprint:
 
 def _git(arguments, cwd):
     try:
-        result = subprocess.run(['git', '--no-optional-locks'] + arguments, cwd=cwd, stdin=subprocess.DEVNULL,
+        result = subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false',
+                                 '-c', 'core.untrackedCache=false'] + arguments, cwd=cwd, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as error:
         raise FingerprintError('Git could not inspect the workspace: ' + type(error).__name__) from None
@@ -55,13 +56,44 @@ def repository_root(workspace):
 
 
 def _excluded(path, patterns):
+    parts = path.split('/')
     for pattern in patterns:
         if pattern.endswith('/'):
-            if path.startswith(pattern) or path + '/' == pattern:
+            # A directory pattern matches any parent directory of the path; '*' may span '/'.
+            if any(fnmatchcase('/'.join(parts[:depth]), pattern[:-1]) for depth in range(1, len(parts))):
                 return True
         elif fnmatchcase(path, pattern):
             return True
     return False
+
+
+def _hidden_entries(top, skipped):
+    """Tracked paths marked assume-unchanged or skip-worktree: Git would not report their edits."""
+    listed = _git(['ls-files', '-v', '-z'], top)
+    if listed.returncode:
+        raise FingerprintError('Git could not list index flags.')
+    hidden = []
+    for entry in listed.stdout.split(b'\0'):
+        if len(entry) > 2:
+            tag, path = _decode(entry[:1]), _decode(entry[2:])
+            if (tag.islower() or tag == 'S') and not skipped(path):
+                hidden.append(path)
+    return hidden
+
+
+def _ignore_rules(top):
+    """Private ignore rules outside the tree (info/exclude, core.excludesFile) decide what is an input."""
+    digest = hashlib.sha256()
+    found = _git(['rev-parse', '--git-path', 'info/exclude'], top)
+    configured = _git(['config', '--path', '--get', 'core.excludesFile'], top)
+    for result in (found, configured):
+        name = _decode(result.stdout).strip() if result.returncode == 0 else ''
+        digest.update(name.encode('utf-8', errors='surrogateescape') + b'\0')
+        path = Path(name) if os.path.isabs(name) else top / name
+        if name and path.is_file():
+            digest.update(path.read_bytes())
+        digest.update(b'\0')
+    return digest.hexdigest()
 
 
 def _content(path):
@@ -119,6 +151,10 @@ def compute(workspace, manifest_digest, exclude):
         return (bool(exclude) and repository_path.startswith(prefix)
                 and _excluded(repository_path[len(prefix):], exclude))
 
+    hidden = _hidden_entries(top, skipped)
+    if hidden:
+        raise FingerprintError('Git hides edits to ' + ', '.join(hidden[:5]) + ' (assume-unchanged or '
+                               'skip-worktree); clear the flag with git update-index or exclude the path.')
     head = _git(['rev-parse', '--verify', '-q', 'HEAD^{commit}'], top)
     head = _decode(head.stdout).strip() if head.returncode == 0 else 'unborn'
     listed = _git(['ls-files', '--stage', '-z'], top)
@@ -136,7 +172,8 @@ def compute(workspace, manifest_digest, exclude):
         if not skipped(path):
             worktree[path] = _content(top / path)
     material = {'version': VERSION, 'repository': str(top), 'head': head, 'index': index.hexdigest(),
-                'worktree': worktree, 'manifest': manifest_digest, 'exclude': sorted(exclude)}
+                'worktree': worktree, 'ignore_rules': _ignore_rules(top), 'manifest': manifest_digest,
+                'exclude': sorted(exclude)}
     return Fingerprint(str(top), head, sha256(canonical(material)), index.hexdigest(), worktree)
 
 

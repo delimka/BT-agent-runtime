@@ -7,7 +7,9 @@ param(
     [double]$Timeout = 0,
     [double]$QuotaThreshold = 0,
     [string]$VerifyManifest,
-    [switch]$DryRun
+    [string]$VerifyRoot,
+    [switch]$DryRun,
+    [switch]$CheckEvidence
 )
 
 $runnerArguments = @((Join-Path $PSScriptRoot 'run_task.py'), '--workspace', $Workspace,
@@ -19,6 +21,8 @@ if ($QuotaThreshold -gt 0) {
     $runnerArguments += @('--quota-threshold', $QuotaThreshold.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
 if ($VerifyManifest) { $runnerArguments += @('--verify-manifest', $VerifyManifest) }
+if ($VerifyRoot) { $runnerArguments += @('--verify-root', $VerifyRoot) }
 if ($DryRun) { $runnerArguments += '--dry-run' }
+if ($CheckEvidence) { $runnerArguments += '--check-evidence' }
 & python @runnerArguments
 exit $LASTEXITCODE

@@ -30,5 +30,10 @@ def terminate_tree(process):
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
+            pass
+        try:
+            # Descendants that ignore SIGTERM outlive a leader that exits; stop the whole group.
             os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass  # The group is already gone.
     process.wait(timeout=15)

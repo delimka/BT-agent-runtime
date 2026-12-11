@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 import run_task  # noqa: E402
 import test_run_task as runner_fixture  # noqa: E402
 from agent_handoff import providers, quota, state  # noqa: E402
+from runtime_common import processes as common_processes  # noqa: E402
 from verification import executor, fingerprint, gate, manifest, report  # noqa: E402
 
 # A trusted check. argv: action, marker file outside the workspace, then action arguments. cwd: workspace.
@@ -38,6 +39,8 @@ if action == 'sleep':
 if action == 'touch':
     Path(sys.argv[3]).write_text('changed while checks ran')
     sys.exit(0)
+if action == 'exists':
+    sys.exit(0 if Path(sys.argv[3]).is_file() else 4)  # Proves which directory the check ran in.
 if action == 'spam':
     while True:
         sys.stdout.write('x' * 65536)
@@ -247,6 +250,41 @@ class ExecutorTests(GitWorkspace):
         self.assertEqual(result.outcome, executor.START_FAILED)
 
 
+    @unittest.skipUnless(os.name == 'nt', 'PATHEXT lookup is Windows-only')
+    def test_windows_prefers_pathext_programs_over_extensionless_scripts(self):
+        tools = self.owner / 'tools'
+        tools.mkdir()
+        (tools / 'npm').write_text('#!/bin/sh\n')  # Node.js ships this shell script beside npm.cmd.
+        (tools / 'npm.cmd').write_text('@exit /b 0\r\n')
+        self.assertEqual(executor.resolve_executable(str(tools / 'npm'), self.workspace), (tools / 'npm.cmd').resolve())
+        result = self.run_one({'id': 'unit', 'argv': [str(tools / 'npm'), 'test'], 'timeout_seconds': 10})
+        self.assertEqual(result.outcome, executor.PASSED, result.diagnostics)
+
+    @unittest.skipIf(os.name == 'nt', 'process groups and signals are POSIX-only')
+    def test_descendants_ignoring_sigterm_are_killed(self):
+        pid_file = self.owner / 'child.pid'
+        child = ('import os, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                 'open(sys.argv[1], "w").write(str(os.getpid()))\ntime.sleep(60)\n')
+        leader = subprocess.Popen([sys.executable, '-c', 'import subprocess, sys, time\n'
+                                   'subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]])\ntime.sleep(60)',
+                                   child, str(pid_file)], **common_processes.new_process_group())
+        deadline = time.monotonic() + 10
+        while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        pid = int(pid_file.read_text())
+        common_processes.terminate_tree(leader)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(pid, 9)
+            self.fail('a descendant ignoring SIGTERM survived terminate_tree')
+
+
 class FingerprintTests(GitWorkspace):
     def compute(self, digest='sha256:m', exclude=()):
         return fingerprint.compute(self.workspace, digest, exclude)
@@ -292,6 +330,40 @@ class FingerprintTests(GitWorkspace):
         (self.workspace / 'coverage.xml.bak').write_text('not excluded')
         self.assertNotEqual(self.compute(exclude=exclude), before)
 
+    def test_directory_patterns_and_literal_task_paths(self):
+        (self.workspace / 'tasks').mkdir()
+        task = self.workspace / 'tasks' / '[wip] fix.md'
+        task.write_text('status: review')
+        (self.workspace / 'tasks' / 'w fix.md').write_text('source')
+        loaded = manifest.parse(encode(manifest_data([self.check('unit', 'pass')], exclude=['packages/*/dist/'])))
+        exclude = gate.exclusions(loaded, self.workspace, task)
+        before = self.compute(exclude=exclude)
+        task.write_text('status: blocked')
+        (self.workspace / 'packages' / 'web' / 'dist').mkdir(parents=True)
+        (self.workspace / 'packages' / 'web' / 'dist' / 'app.js').write_text('generated')
+        self.assertEqual(self.compute(exclude=exclude), before)
+        (self.workspace / 'tasks' / 'w fix.md').write_text('edited source')
+        self.assertEqual(fingerprint.differences(before, self.compute(exclude=exclude)), ['tasks/w fix.md'])
+
+    def test_git_cannot_hide_edits(self):
+        (self.workspace / 'app.txt').write_text('one')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'init')
+        clean = self.compute()
+        self.git('update-index', '--assume-unchanged', 'app.txt')
+        with self.assertRaises(fingerprint.FingerprintError):
+            self.compute()
+        self.git('update-index', '--no-assume-unchanged', 'app.txt')
+        self.git('update-index', '--skip-worktree', 'app.txt')
+        with self.assertRaises(fingerprint.FingerprintError):
+            self.compute()
+        self.git('update-index', '--no-skip-worktree', 'app.txt')
+        self.assertEqual(self.compute(), clean)
+        exclude = self.workspace / '.git' / 'info' / 'exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text('secret-input.txt\n')
+        self.assertNotEqual(self.compute(), clean)
+
     def test_repository_mismatch_and_non_git_workspace(self):
         (self.workspace / 'app.txt').write_text('one')
         other = self.owner / 'other'
@@ -317,13 +389,14 @@ class EvidenceTests(GitWorkspace):
 
     def verify(self):
         return gate.verify(self.workspace, 'task.md', self.path, [self.workspace], self.trusted.digest,
-                           self.run_dir, log=lambda message: None)
+                           self.run_dir, log=lambda message: None, task_file=self.workspace / 'task.md')
 
     def evidence(self):
         return self.run_dir / gate.EVIDENCE_DIRECTORY / report.FILE_NAME
 
     def recheck(self):
-        return gate.check_evidence(self.workspace, 'task.md', self.trusted, self.evidence())[1]
+        return gate.check_evidence(self.workspace, 'task.md', self.trusted, self.evidence(),
+                                   task_file=self.workspace / 'task.md')[1]
 
     def test_pass_is_traceable_and_an_edit_after_checks_invalidates_it(self):
         record = self.verify()
@@ -377,6 +450,19 @@ class EvidenceTests(GitWorkspace):
                                                                 self.evidence())[1])
         self.assertIn('another task', gate.check_evidence(self.workspace, 'other.md', self.trusted,
                                                           self.evidence())[1])
+
+    def test_failed_read_back_is_stored_as_a_failure(self):
+        with mock.patch.object(gate.report, 'validate', return_value='workspace changed after checks'):
+            record = self.verify()
+        self.assertEqual(record['result'], report.RESULT_FAILED)
+        stored = report.load(self.evidence())
+        self.assertEqual((stored['result'], stored['reason']), (report.RESULT_FAILED, 'workspace changed after checks'))
+        self.assertIn('checks did not pass', self.recheck())
+
+    def test_summary_redacts_absolute_paths(self):
+        for reason in ('manifest unavailable: not found: D:\\owner\\checks.json', 'error at /opt/owner/checks.json'):
+            shared = report.summary({'reason': reason, 'checks': []})
+            self.assertNotIn('owner', shared['reason'])
 
     def test_summary_is_shareable(self):
         self.path.write_bytes(encode(manifest_data([self.check('unit', 'fail')])))
@@ -509,6 +595,31 @@ class RunnerGateTests(unittest.TestCase):
         self.assertIn('workspace changed during checks', result.stderr)
         self.assertIn('"app.txt"', self.shared())
 
+    def test_other_spellings_of_completion_cannot_skip_checks(self):
+        self.checks(('unit', 'fail'))
+        self.scenario(claude={'mode': 'success', 'set_status': 'Done'})
+        result = self.invoke('--task', 'task.md', verify=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.fields()['status'], 'blocked')
+        self.assertEqual(self.ran(), ['fail'])
+        self.checks(('unit', 'pass'))
+        (self.workspace / 'task.md').write_text(
+            (self.workspace / 'task.md').read_text().replace('status: blocked', 'status: in_progress'))
+        self.scenario(claude={'mode': 'success', 'set_status': 'Ready-For-Review'})
+        result = self.invoke('--task', 'task.md', verify=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fields()['status'], 'review')
+
+    def test_write_dir_requires_an_explicit_verify_root(self):
+        self.checks(('unit', 'pass'))
+        self.scenario()
+        app = self.workspace.parent / 'app'
+        app.mkdir()
+        result = self.invoke('--task', 'task.md', '--write-dir', str(app), verify=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('--verify-root', result.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_approval_gate_runs_no_checks(self):
         self.checks(('unit', 'pass'))
         self.scenario(claude={'mode': 'success', 'set_status': 'waiting_for_approval'})
@@ -566,6 +677,38 @@ class RunnerGateTests(unittest.TestCase):
         result = self.invoke('--task', 'task.md', '--write-dir', str(self.owner), verify=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('outside the workspace', result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_checks_can_run_in_a_separate_code_repository(self):
+        app = self.workspace.parent / 'app repo'
+        app.mkdir()
+        subprocess.run(['git', 'init', '-q', str(app)], check=True, capture_output=True)
+        (app / 'app.ts').write_text('export const ready = true;\n')
+        self.checks(('unit', 'exists', 'app.ts'))
+        self.scenario()
+        located = ('--task', 'task.md', '--write-dir', str(app), '--verify-root', str(app))
+        result = self.invoke(*located, verify=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fields()['status'], 'review')
+        self.assertEqual(self.ran(), ['exists'])
+        (self.workspace / 'notes.txt').write_text('task-repository edits are not code inputs here')
+        self.assertEqual(self.invoke(*(located + ('--check-evidence',)), verify=True).returncode, 0)
+        (app / 'app.ts').write_text('export const ready = false;\n')
+        stale = self.invoke(*(located + ('--check-evidence',)), verify=True)
+        self.assertEqual(stale.returncode, 1)
+        self.assertIn('workspace changed after checks', stale.stderr)
+
+    def test_verify_root_must_be_an_agent_working_directory(self):
+        self.checks(('unit', 'pass'))
+        self.scenario()
+        other = self.workspace.parent / 'elsewhere'
+        other.mkdir()
+        refused = self.invoke('--task', 'task.md', '--verify-root', str(other), verify=True)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('--verify-root must be', refused.stderr)
+        alone = self.invoke('--task', 'task.md', '--verify-root', str(self.workspace))
+        self.assertEqual(alone.returncode, 1)
+        self.assertIn('requires --verify-manifest', alone.stderr)
         self.assertEqual(self.calls(), [])
 
     def test_without_a_manifest_review_is_unchanged_and_unverified(self):

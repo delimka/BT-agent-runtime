@@ -16,7 +16,7 @@ third-party Python dependencies or direct model API calls.
   review only if they pass on the exact workspace they examined (see the runner guide).
 
 The runtime does not attach to an existing editor chat. A real automatic switch on an exhausted
-subscription is still unverified. The current suite contains 93 fake-CLI, fake-check and layer tests; those do not
+subscription is still unverified. The current suite contains 103 fake-CLI, fake-check and layer tests; those do not
 establish real-provider behavior. Usage event formats can change between CLI versions.
 
 ## Use it

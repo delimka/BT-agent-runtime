@@ -16,6 +16,14 @@ END = '<!-- agent-run:end -->'
 RUNNABLE = {'todo', 'in_progress', 'waiting_for_quota'}
 # An agent's request for review; with a verification manifest it stands only after trusted checks pass.
 REVIEW = 'review'
+# Completion claims an agent might write instead; with a manifest they are review requests too, so no spelling
+# skips the checks. Other stops (waiting_for_approval, blocked, custom gates) never run checks.
+COMPLETION_CLAIMS = {'review', 'in_review', 'ready_for_review', 'done', 'complete', 'completed', 'finished',
+                     'approved', 'accepted', 'verified', 'passed', 'ready'}
+
+
+def claims_completion(status):
+    return status.lower().replace('-', '_') in COMPLETION_CLAIMS
 
 
 def frontmatter(path):

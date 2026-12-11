@@ -18,7 +18,7 @@ from .providers import (
 )
 from .quota import STOP_FILE, observed_usage, order_providers, over_threshold, save_usage
 from .state import (
-    REVIEW, RUNNABLE, checkpoint, frontmatter, initialize, runner_lock, task_state, within,
+    REVIEW, RUNNABLE, checkpoint, claims_completion, frontmatter, initialize, runner_lock, task_state, within,
 )
 
 
@@ -31,13 +31,13 @@ def review_unverified(task, handoff, run_dir, provider, attempts, reason):
           flush=True)
 
 
-def verified_review(args, workspace, task, handoff, run_dir, provider, attempts, roots, manifest):
+def verified_review(args, workspace, task, handoff, run_dir, provider, attempts, roots, manifest, verify_root):
     """Run the trusted checks for a review request. Only fresh passing evidence keeps the task at review."""
     print(provider + ': review requested; running trusted checks.', flush=True)
     relative = task.relative_to(workspace).as_posix()
     try:
-        record = gate.verify(workspace, relative, args.verify_manifest, roots, manifest.digest, run_dir,
-                             log=lambda message: print(message, flush=True))
+        record = gate.verify(verify_root, relative, args.verify_manifest, roots, manifest.digest, run_dir,
+                             log=lambda message: print(message, flush=True), task_file=task)
     except BaseException as error:
         task_state(task, 'blocked', provider)
         cancelled = isinstance(error, KeyboardInterrupt)
@@ -48,8 +48,10 @@ def verified_review(args, workspace, task, handoff, run_dir, provider, attempts,
         if cancelled:
             return 130
         raise
-    attempts[-1]['verification'] = report.summary(record, [workspace, Path.home()])
+    attempts[-1]['verification'] = report.summary(record, [verify_root, workspace, Path.home()])
     if record['result'] == report.RESULT_PASSED:
+        if frontmatter(task)[2]['status'] != REVIEW:
+            task_state(task, REVIEW, provider)  # A completion claim becomes a review; the owner decides.
         checkpoint(handoff, run_dir, task, provider, 'review_verified', attempts)
         print(provider + ': trusted checks passed; review evidence: '
               + str(run_dir / gate.EVIDENCE_DIRECTORY / report.FILE_NAME), flush=True)
@@ -63,19 +65,19 @@ def verified_review(args, workspace, task, handoff, run_dir, provider, attempts,
     return 130 if cancelled else 1
 
 
-def check_evidence(workspace, task, directory, manifest):
+def check_evidence(workspace, task, directory, manifest, verify_root):
     relative = task.relative_to(workspace).as_posix()
     path = gate.latest_evidence(directory, relative)
     if path is None:
         print('No verification evidence for ' + relative + '.', file=sys.stderr)
         return 1
-    record, problem = gate.check_evidence(workspace, relative, manifest, path)
+    record, problem = gate.check_evidence(verify_root, relative, manifest, path, task_file=task)
     if record is not None:
-        print(json.dumps(report.summary(record, [workspace, Path.home()]), indent=2))
+        print(json.dumps(report.summary(record, [verify_root, workspace, Path.home()]), indent=2))
     if problem:
-        print('Evidence does not verify the current workspace: ' + problem, file=sys.stderr)
+        print('Evidence does not verify the current code: ' + problem, file=sys.stderr)
         return 1
-    print('Evidence verifies the current workspace: ' + str(path))
+    print('Evidence verifies the current code: ' + str(path))
     return 0
 
 
@@ -120,14 +122,22 @@ def run(args):
         raise ValueError('--write-dir must name a directory.')
     directory = within(workspace, handoff.parent / '.agent-runs')
     # Loaded before any model starts: an untrusted or malformed manifest stops the run here.
-    manifest, roots = None, []
+    manifest, roots, verify_root = None, [], workspace
+    if args.verify_root is not None:
+        if args.verify_manifest is None:
+            raise ValueError('--verify-root requires --verify-manifest.')
+        verify_root = args.verify_root.resolve(strict=True)
+        if verify_root not in [workspace] + write_dirs:
+            raise ValueError('--verify-root must be the workspace or one of the --write-dir directories.')
     if args.verify_manifest is not None:
         roots = gate.untrusted_roots(workspace, write_dirs)
         manifest = load_trusted(args.verify_manifest, roots)
+        if write_dirs and args.verify_root is None:
+            raise ValueError('With --write-dir, name the repository the checks cover with --verify-root.')
     if args.check_evidence:
         if manifest is None:
             raise ValueError('--check-evidence requires --verify-manifest.')
-        return check_evidence(workspace, task, directory, manifest)
+        return check_evidence(workspace, task, directory, manifest, verify_root)
     if fields['status'] not in RUNNABLE:
         raise ValueError('Task is at a stopping gate: ' + fields['status'])
     if not handoff.is_file():
@@ -209,7 +219,7 @@ def run(args):
                 _, _, stopped = frontmatter(task)
                 resumable = stopped['status'] in RUNNABLE
                 attempts[-1]['status'] = outcome
-                if manifest is not None and stopped['status'] == REVIEW:
+                if manifest is not None and claims_completion(stopped['status']):
                     review_unverified(task, handoff, run_dir, provider, attempts, 'provider ' + outcome)
                     return 130 if isinstance(error, KeyboardInterrupt) else 1
                 if resumable:
@@ -226,13 +236,13 @@ def run(args):
                 if outcome != 'quota':
                     outcome = 'quota_threshold'
             attempts[-1]['status'] = outcome
-            if manifest is not None and current['status'] == REVIEW:
+            if manifest is not None and claims_completion(current['status']):
                 # A review request is not a gate until trusted checks pass; nothing else runs checks.
                 if not finished:
                     review_unverified(task, handoff, run_dir, provider, attempts, 'provider ' + outcome)
                     return 1
                 return verified_review(args, workspace, task, handoff, run_dir, provider, attempts, roots,
-                                       manifest)
+                                       manifest, verify_root)
             if current['status'] not in RUNNABLE:
                 # Never overwrite a gate or switch providers: the agent or owner chose this status.
                 checkpoint(handoff, run_dir, task, provider, current['status'], attempts)

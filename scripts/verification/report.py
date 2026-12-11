@@ -6,6 +6,7 @@ Docs: references/runner.md, section "Verification gate". Task: docs/backlog/V004
 
 import json
 from pathlib import Path
+import re
 
 from runtime_common.digest import canonical, sha256
 from runtime_common.files import atomic_write, now
@@ -21,6 +22,7 @@ RESULT_CANCELLED = 'cancelled'
 FIELDS = {'schema', 'version', 'run_id', 'task', 'created_utc', 'manifest', 'exclude', 'fingerprint_before',
           'fingerprint_after', 'changed_during_checks', 'checks', 'result', 'reason', 'record_digest'}
 SUMMARY_CHECK_FIELDS = ('id', 'outcome', 'exit_code', 'duration_seconds')
+ABSOLUTE_PATH = re.compile(r'''(?:[A-Za-z]:[\\/]|\\\\|(?<![\w.])/)[^\s'"]*''')
 
 
 class EvidenceError(ValueError):
@@ -120,6 +122,7 @@ def summary(record, private_roots=()):
     if reason:
         for root in private_roots:
             reason = reason.replace(str(root), '<private>')
+        reason = ABSOLUTE_PATH.sub('<private>', reason)
     after = record.get('fingerprint_after') or record.get('fingerprint_before') or {}
     return {'result': record.get('result'), 'reason': reason, 'run_id': record.get('run_id'),
             'manifest_digest': record.get('manifest', {}).get('digest'), 'fingerprint': after.get('digest'),

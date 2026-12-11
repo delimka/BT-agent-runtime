@@ -32,6 +32,8 @@ def main(argv=None):
     parser.add_argument('--verify-manifest', type=Path,
                         help='Owner-controlled check manifest outside the workspace and every --write-dir; '
                              'a review request then stands only after these checks pass')
+    parser.add_argument('--verify-root', type=Path,
+                        help='Repository the checks run in and fingerprint: the workspace (default) or a --write-dir')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--init', action='store_true')
     mode.add_argument('--doctor', action='store_true')

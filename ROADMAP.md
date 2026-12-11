@@ -52,6 +52,14 @@ repository, with its own suite as the check, passed and its evidence re-validate
 After shared helpers moved to `scripts/runtime_common/` (2026-12-11): 93 tests passed on Windows with 1
 skip. The fault run was repeated with two import-direction faults added; all 11 faults were caught and
 the unmodified copy passed.
+
+Review of `6828dbc..bb9cfec` (2026-12-11) found 10 issues; all were fixed: Windows PATHEXT lookup,
+`--verify-root` for code in a `--write-dir`, a failed read-back stored as a failure, completion claims other
+than `review` routed through the gate, a literal task-path exclusion, directory glob exclusions, refusal of
+assume-unchanged/skip-worktree entries with fsmonitor disabled and private ignore rules fingerprinted,
+SIGKILL for the whole POSIX process group, redacted paths in the summary and `-CheckEvidence` in the
+launcher. 103 tests passed on Windows (2 skipped: symbolic links, POSIX signals). The fault run now has
+17 faults; all were caught and the unmodified copy passed.
 The outcomes still need owner review before a commit is selected for V007.
 
 ## Later phases

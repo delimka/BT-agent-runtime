@@ -3,7 +3,9 @@
 Docs: references/runner.md, section "Verification gate". Task: docs/backlog/V005-runner-gate.md.
 """
 
+import glob
 import json
+from pathlib import Path
 import subprocess
 
 from runtime_common.files import now
@@ -15,26 +17,36 @@ from .manifest import ManifestError, load_trusted
 EVIDENCE_DIRECTORY = 'verification'
 
 
-def exclusions(manifest, task):
-    """The manifest's declared generated paths plus the task file, whose status the runner rewrites."""
-    return tuple(sorted(set(manifest.exclude) | {task}))
+def exclusions(manifest, root, task_file=None):
+    """The manifest's declared generated paths, plus the task file when it lies inside the checked root:
+    the runner rewrites its status."""
+    extra = set()
+    if task_file is not None:
+        try:
+            relative = Path(task_file).resolve().relative_to(Path(root).resolve()).as_posix()
+            extra.add(glob.escape(relative))  # A literal path, even with [ ] * ? in its name.
+        except ValueError:
+            pass  # The task lives in another repository, so it is not an input here.
+    return tuple(sorted(set(manifest.exclude) | extra))
 
 
 def untrusted_roots(workspace, write_dirs):
-    """Every location an agent may edit; a trusted manifest must be outside all of them."""
+    """Every location an agent may edit, with the Git repositories around them; a trusted manifest must be
+    outside all of them."""
     roots = [workspace] + list(write_dirs)
-    try:
-        roots.append(fingerprint.repository_root(workspace))
-    except fingerprint.FingerprintError:
-        pass  # A non-Git workspace fails later, when it is fingerprinted.
+    for root in list(roots):
+        try:
+            roots.append(fingerprint.repository_root(root))
+        except fingerprint.FingerprintError:
+            pass  # A non-Git root fails later, if it is fingerprinted.
     return roots
 
 
-def verify(workspace, task, manifest_path, roots, expected_digest, run_dir, log=print):
-    """Run every check once and return a written, re-validated evidence record.
+def verify(root, task, manifest_path, roots, expected_digest, run_dir, log=print, task_file=None):
+    """Run every check once in `root` and return a written, re-validated evidence record.
 
-    `task` is the workspace-relative POSIX task path. A KeyboardInterrupt during a check stops it and
-    yields a `cancelled` record. Ordinary errors produce a failed record instead of raising.
+    `root` is the repository being checked: the workspace or a --write-dir. `task` identifies the task in the
+    record. A KeyboardInterrupt during a check yields a `cancelled` record; ordinary errors a failed one.
     """
     directory = run_dir / EVIDENCE_DIRECTORY
     try:
@@ -43,19 +55,19 @@ def verify(workspace, task, manifest_path, roots, expected_digest, run_dir, log=
         return _unverifiable(directory, run_dir.name, task, None, 'manifest unavailable: ' + str(error))
     if manifest.digest != expected_digest:
         return _unverifiable(directory, run_dir.name, task, manifest, 'manifest changed during the run')
-    exclude = exclusions(manifest, task)
+    exclude = exclusions(manifest, root, task_file)
     results, before, after, changed, reason = [], None, None, [], None
     try:
-        before = fingerprint.compute(workspace, manifest.digest, exclude)
+        before = fingerprint.compute(root, manifest.digest, exclude)
         for index, check in enumerate(manifest.checks):
             log('verification: ' + check.id + ' started')
-            result = run_check(check, workspace, directory, index)
+            result = run_check(check, root, directory, index)
             results.append(result)
             log('verification: ' + check.id + ' ' + result.outcome)
             if result.outcome == CANCELLED:
                 reason = 'cancelled during ' + check.id
                 break
-        after = fingerprint.compute(workspace, manifest.digest, exclude)
+        after = fingerprint.compute(root, manifest.digest, exclude)
         changed = fingerprint.differences(before, after)
     except KeyboardInterrupt:
         reason = 'cancelled'
@@ -68,15 +80,16 @@ def verify(workspace, task, manifest_path, roots, expected_digest, run_dir, log=
         return record
     if record['result'] != report.RESULT_PASSED:
         return record
-    # Read back what was stored and check it against the workspace as it is now.
+    # Read back what was stored and check it against the code as it is now.
     try:
         stored = report.load(directory / report.FILE_NAME)
-        current = fingerprint.compute(workspace, manifest.digest, exclude)
+        current = fingerprint.compute(root, manifest.digest, exclude)
         problem = report.validate(stored, manifest, current, task)
     except (ValueError, OSError) as error:
         problem = str(error)
     if problem:
-        record = dict(record, result=report.RESULT_FAILED, reason=problem)
+        record = report.write(directory / report.FILE_NAME,
+                              dict(record, result=report.RESULT_FAILED, reason=problem))
     return record
 
 
@@ -104,11 +117,11 @@ def latest_evidence(runs_directory, task):
     return newest[1] if newest else None
 
 
-def check_evidence(workspace, task, manifest, evidence_path):
-    """Validate stored evidence against the trusted manifest and the current workspace. Returns (record, problem)."""
+def check_evidence(root, task, manifest, evidence_path, task_file=None):
+    """Validate stored evidence against the trusted manifest and the current code. Returns (record, problem)."""
     try:
         record = report.load(evidence_path)
-        current = fingerprint.compute(workspace, manifest.digest, exclusions(manifest, task))
+        current = fingerprint.compute(root, manifest.digest, exclusions(manifest, root, task_file))
     except (ValueError, OSError) as error:
         return None, str(error)
     return record, report.validate(record, manifest, current, task)
