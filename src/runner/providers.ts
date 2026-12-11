@@ -114,9 +114,9 @@ export function invocation(provider: Provider, command: string[], writeDirs: str
   // Always explicit, so a user-level bypass default is never inherited.
   const result = provider === 'claude'
     ? [...command, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', claudeMode]
-    : [...command, 'exec', '--json', '--sandbox', 'workspace-write',
+    : [...command, 'exec', '--json', ...(codexMode === 'auto' ? ['--approve-for-me'] : ['--sandbox', 'workspace-write']),
       '-c', 'model_provider="openai"', '-c', 'forced_login_method="chatgpt"'];
-  if (provider === 'codex' && codexMode === 'auto') result.push('--approve-for-me');
+  // --approve-for-me itself selects workspace-write; Codex refuses combining it with --sandbox.
   for (const path of writeDirs) result.push('--add-dir', path);
   return provider === 'codex' ? [...result, '-'] : result;
 }

@@ -708,7 +708,7 @@ describe('attempt isolation and Codex approval review', () => {
     assert.equal(result.returncode, 0, result.stderr);
     const argv = JSON.parse(readFileSync(w.path('codex.argv.json'), 'utf8'));
     assert.ok(argv.includes('--approve-for-me'));
-    assert.ok(argv.includes('workspace-write'));
+    assert.ok(!argv.includes('--sandbox'));
     assert.ok(!argv.includes('--dangerously-bypass-approvals-and-sandbox'));
   });
 

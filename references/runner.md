@@ -65,7 +65,8 @@ Options:
 - `--timeout`: seconds per provider (default 3600). A timeout stops the process tree and records a blocker;
   it does not switch providers. Inspect previously detached work before retrying.
 
-Codex runs with `--sandbox workspace-write` and the selected approval review mode. No bypass, full-access, trust or
+Codex sandbox mode uses `--sandbox workspace-write`; auto uses `--approve-for-me`, which selects that
+sandbox itself. The installed CLI refuses combining those flags. No bypass, full-access, trust or
 model-selection flags are added. The runner explicitly selects OpenAI and ChatGPT login for Codex.
 
 Before each attempt the runner writes `started` and updates the common document. It stores stdout/stderr

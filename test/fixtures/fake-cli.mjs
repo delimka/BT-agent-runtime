@@ -43,6 +43,11 @@ if (args[0] === 'login' && args[1] === 'status') {
   print('Logged in using ' + (testCase.auth ?? 'ChatGPT'));
   process.exit(0);
 }
+if (provider === 'codex' && args.includes('--approve-for-me') && args.includes('--sandbox')) {
+  writeSync(2, "error: --sandbox cannot be used with --approve-for-me\n");
+  process.exit(2);
+}
+
 const prompt = readFileSync(0, 'utf8');
 appendFileSync('calls.txt', provider + '\n');
 writeFileSync(provider + '.received.txt', prompt);
