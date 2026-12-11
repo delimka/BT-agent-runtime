@@ -1,6 +1,6 @@
 ---
 id: T001
-status: in_progress
+status: done
 depends_on: [V006]
 ---
 # T001: TypeScript toolchain, shared infrastructure and verification
@@ -24,4 +24,5 @@ Status 2026-12-11: implemented in `src/common/` and `src/verification/`; 26 test
 Windows / Node 24.19.0. Python and TypeScript fingerprints were identical on a test repository (rename,
 staged+unstaged file, non-ASCII and emoji names, exclusions) and on this repository, BT Labs and the Deadline
 Calendar app; the Deadline Calendar manifest parsed to the same digest; TypeScript evidence loaded and passed
-in Python. Linux results come from CI.
+in Python. CI run 48798259196 (commit 115bb04): typecheck and 26 tests passed on Node 22.18 and 24, Windows and
+Ubuntu; Linux skipped only the 2 Windows-only tests, Windows only the POSIX signal test.

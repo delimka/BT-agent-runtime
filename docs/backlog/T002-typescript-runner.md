@@ -1,6 +1,6 @@
 ---
 id: T002
-status: planned
+status: in_progress
 depends_on: [T001]
 ---
 # T002: TypeScript runner
