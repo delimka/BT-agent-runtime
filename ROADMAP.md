@@ -72,8 +72,8 @@ Codex already run on Node, and the MCP SDK (Phase 5) is first-class in TypeScrip
 | Task | Deliverable | Depends on | Status |
 |---|---|---|---|
 | [T001](docs/backlog/T001-typescript-core.md) | Toolchain, shared infrastructure, verification | V006 | Done |
-| [T002](docs/backlog/T002-typescript-runner.md) | Runner with the same flags and rules | T001 | Implemented; CI pending |
-| [T003](docs/backlog/T003-typescript-switch.md) | Switch entry points, remove Python, BT Labs adoption | T002 | Planned |
+| [T002](docs/backlog/T002-typescript-runner.md) | Runner with the same flags and rules | T001 | Done |
+| [T003](docs/backlog/T003-typescript-switch.md) | Switch entry points, remove Python, BT Labs adoption | T002 | Next |
 
 Behavior and file formats stay the same; the Python suite is the parity reference until T003.
 
