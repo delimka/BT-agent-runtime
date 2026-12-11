@@ -70,7 +70,7 @@ python -B -m unittest discover -s scripts -p "test_*.py"
 ```
 
 Phase 1 results: 92 tests passed with 1 skip (symbolic links not permitted) on Windows 11, Python 3.11.0,
-on 2026-12-11. Linux has not been run for this change. Earlier results are in
-[Actions](https://github.com/delimka/BT-agent-runtime/actions).
+on 2026-12-11. CI passed on Windows and Ubuntu with Python 3.10 and 3.13 ([run](https://github.com/delimka/BT-agent-runtime/actions/runs/48784915771)).
+Other results are in [Actions](https://github.com/delimka/BT-agent-runtime/actions).
 
 MIT. See [LICENSE](LICENSE).

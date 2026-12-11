@@ -16,4 +16,5 @@ Work:
 Done when the required cases run and their outcomes are reviewed. A written test or historical green
 run does not count as validation of the new gate. Then select a reviewed commit for studio task V007.
 
-Status 2026-12-11: Windows results and the fault-restoration run are recorded in ROADMAP.md. Linux is pending.
+Status 2026-12-11: Windows/Linux CI results, the Windows fault-restoration run and a smoke run are
+recorded in ROADMAP.md. Awaiting owner review before a commit is selected for V007.

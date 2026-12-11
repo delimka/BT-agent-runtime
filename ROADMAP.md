@@ -1,7 +1,7 @@
 # Runtime roadmap
 
-Phase 0 is complete: the runner is modular, file-backed and quota-aware. Phase 1 is implemented and awaits
-review and a Linux run (details below).
+Phase 0 is complete: the runner is modular, file-backed and quota-aware. Phase 1 is implemented, tested on
+Windows and Linux, and awaits owner review (details below).
 
 ## Repository boundary
 
@@ -27,7 +27,7 @@ and preserve all other approval stops. The gate is opt-in through `--verify-mani
 | [V003](docs/backlog/V003-fingerprint.md) | Git workspace fingerprint | V001 | Implemented; in review |
 | [V004](docs/backlog/V004-evidence.md) | Versioned evidence records | V002, V003 | Implemented; in review |
 | [V005](docs/backlog/V005-runner-gate.md) | Review gate integration | V001-V004 | Implemented; in review |
-| [V006](docs/backlog/V006-regressions.md) | Failure and regression coverage | V005 | Windows run; Linux pending |
+| [V006](docs/backlog/V006-regressions.md) | Failure and regression coverage | V005 | Windows and Linux run; in review |
 
 After V006 is validated, BT Labs adopts a reviewed commit through
 [V007](https://github.com/delimka/BT-labs/blob/main/docs/engineering/backlog/V007-runtime-integration.md).
@@ -42,7 +42,12 @@ permitted for this account). Nine faults were restored one at a time in a copy o
 the gate, not comparing evidence freshness, not checking the manifest location, ignoring a manifest edit,
 not fingerprinting untracked files, ignoring changes during checks, not checking the evidence digest,
 trusting the stored result and not enforcing check timeouts. Each one made targeted tests fail; the
-unmodified copy passed. Linux and Python 3.10 have not been run. CI covers them on the next push.
+unmodified copy passed. The fault-restoration run was on Windows only.
+
+CI ([run 48784915771](https://github.com/delimka/BT-agent-runtime/actions/runs/48784915771), commit 2d64228): 92 tests passed on
+windows-latest and ubuntu-latest with Python 3.10 and 3.13. Windows skipped none; Ubuntu skipped 3
+Windows-only tests (batch files, taskkill, locked-file replacement). A smoke run of the gate on this
+repository, with its own suite as the check, passed and its evidence re-validated as fresh.
 The outcomes still need owner review before a commit is selected for V007.
 
 ## Later phases
