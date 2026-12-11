@@ -16,7 +16,7 @@ third-party Python dependencies or direct model API calls.
   review only if they pass on the exact workspace they examined (see the runner guide).
 
 The runtime does not attach to an existing editor chat. A real automatic switch on an exhausted
-subscription is still unverified. The current suite contains 92 fake-CLI and fake-check tests; those do not
+subscription is still unverified. The current suite contains 93 fake-CLI, fake-check and layer tests; those do not
 establish real-provider behavior. Usage event formats can change between CLI versions.
 
 ## Use it
@@ -44,16 +44,16 @@ CLI/PowerShell entry points stay compatible.
 
 ## Code
 
-| Module | Owns |
-|---|---|
-| [cli.py](scripts/agent_handoff/cli.py) | Options and CLI errors |
-| [application.py](scripts/agent_handoff/application.py) | Task workflow and stopping gates |
-| [providers.py](scripts/agent_handoff/providers.py) | CLI discovery, login and invocation |
-| [processes.py](scripts/agent_handoff/processes.py) | Child processes and termination |
-| [state.py](scripts/agent_handoff/state.py) | Task files, checkpoints and locks |
-| [quota.py](scripts/agent_handoff/quota.py) | Usage, thresholds and provider order |
-| [events.py](scripts/agent_handoff/events.py) | Terminal error classification |
-| [verification/](scripts/verification/) | Trusted manifest, check executor, workspace fingerprint, evidence and the review gate |
+Three packages under `scripts/`; imports only point down the list, and `test_layers.py` enforces it.
+
+| Package | Role | Modules |
+|---|---|---|
+| [agent_handoff/](scripts/agent_handoff/) | Runner: the task workflow | [application.py](scripts/agent_handoff/application.py) (rules: statuses, provider switching, blocking), [cli.py](scripts/agent_handoff/cli.py), [providers.py](scripts/agent_handoff/providers.py), [processes.py](scripts/agent_handoff/processes.py) (provider run), [state.py](scripts/agent_handoff/state.py) (task, handoff, lock), [quota.py](scripts/agent_handoff/quota.py), [events.py](scripts/agent_handoff/events.py) |
+| [verification/](scripts/verification/) | Independent checks of a review request | [gate.py](scripts/verification/gate.py) (rule: what counts as a pass), [manifest.py](scripts/verification/manifest.py), [executor.py](scripts/verification/executor.py), [fingerprint.py](scripts/verification/fingerprint.py), [report.py](scripts/verification/report.py) |
+| [runtime_common/](scripts/runtime_common/) | Shared infrastructure; knows no tasks, providers or checks | [files.py](scripts/runtime_common/files.py), [processes.py](scripts/runtime_common/processes.py), [paths.py](scripts/runtime_common/paths.py), [digest.py](scripts/runtime_common/digest.py) |
+
+`application.py` and `gate.py` hold the runtime's rules; the other modules are mechanisms. Business approval
+policy, roles and app requirements belong to the consuming project (BT Labs), not here.
 
 ## Ownership and next work
 

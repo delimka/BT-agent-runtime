@@ -7,11 +7,12 @@ Docs: references/runner.md, section "Verification gate". Task: docs/backlog/V003
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 import hashlib
-import json
 import os
 from pathlib import Path
 import stat
 import subprocess
+
+from runtime_common.digest import canonical, sha256
 
 VERSION = 1
 GIT_TIMEOUT_SECONDS = 120
@@ -136,9 +137,7 @@ def compute(workspace, manifest_digest, exclude):
             worktree[path] = _content(top / path)
     material = {'version': VERSION, 'repository': str(top), 'head': head, 'index': index.hexdigest(),
                 'worktree': worktree, 'manifest': manifest_digest, 'exclude': sorted(exclude)}
-    digest = hashlib.sha256(json.dumps(material, sort_keys=True, ensure_ascii=False,
-                                       separators=(',', ':')).encode('utf-8', errors='surrogateescape'))
-    return Fingerprint(str(top), head, 'sha256:' + digest.hexdigest(), index.hexdigest(), worktree)
+    return Fingerprint(str(top), head, sha256(canonical(material)), index.hexdigest(), worktree)
 
 
 def differences(before, after):

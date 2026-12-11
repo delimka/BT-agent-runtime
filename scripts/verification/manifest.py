@@ -4,12 +4,14 @@ Docs: references/runner.md, section "Verification gate". Task: docs/backlog/V001
 """
 
 from dataclasses import dataclass
-import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
+
+from runtime_common.digest import sha256
+from runtime_common.paths import inside
 
 SCHEMA = 'agent-handoff/verification-manifest'
 VERSION = 1
@@ -147,11 +149,7 @@ def parse(data, path=Path('<memory>')):
     patterns = tuple(_relative(pattern, 'Exclude pattern', allow_dot=False) for pattern in exclude)
     if len(set(patterns)) != len(patterns):
         raise ManifestError('Manifest repeats an exclude pattern.')
-    return Manifest(path, 'sha256:' + hashlib.sha256(data).hexdigest(), parsed, patterns)
-
-
-def _inside(path, root):
-    return path == root or path.is_relative_to(root)
+    return Manifest(path, sha256(data), parsed, patterns)
 
 
 def load_trusted(value, untrusted_roots):
@@ -167,7 +165,7 @@ def load_trusted(value, untrusted_roots):
         raise ManifestError('Verification manifest not found: ' + str(given)) from None
     for root in untrusted_roots:
         root = Path(root).resolve()
-        if _inside(given, root) or _inside(resolved, root):
+        if inside(given, root) or inside(resolved, root):
             raise ManifestError('Verification manifest must be outside the workspace, repository and every '
                                 '--write-dir, where agents cannot edit it: ' + str(given))
     if not resolved.is_file():

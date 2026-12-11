@@ -1,35 +1,13 @@
 """Execute one provider process, request checkpoints and terminate its process tree."""
 
-import os
-import signal
 import subprocess
 import time
 
+from runtime_common.files import atomic_write
+from runtime_common.processes import new_process_group, terminate_tree
+
 from .events import terminal_outcome
 from .quota import DEFAULT_QUOTA_GRACE, STOP_FILE, USAGE_POLL_SECONDS
-from .state import atomic_write
-
-
-def terminate_tree(process):
-    if process.poll() is not None:
-        return
-    if os.name == 'nt':
-        try:
-            denied = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
-                                    capture_output=True, timeout=15).returncode != 0
-        except (OSError, subprocess.TimeoutExpired):
-            denied = True
-        if denied and process.poll() is None:
-            process.kill()
-            process.wait(timeout=15)
-            raise OSError('Process-tree termination was denied; inspect any descendants before retrying.')
-    else:
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-    process.wait(timeout=15)
 
 
 def execute(command, prompt, workspace, run, provider, timeout, watch=None, grace=DEFAULT_QUOTA_GRACE,
@@ -40,12 +18,11 @@ def execute(command, prompt, workspace, run, provider, timeout, watch=None, grac
     current step, checkpoints and stops; after `grace` seconds the process tree is stopped.
     """
     stdout, stderr = run / (provider + '.jsonl'), run / (provider + '.stderr.log')
-    options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
     reason = None  # Set only when the stop request was written during this run.
     stopped_for_threshold = False
     with stdout.open('w', encoding='utf-8') as out, stderr.open('w', encoding='utf-8') as err:
         process = subprocess.Popen(command, cwd=workspace, stdin=subprocess.PIPE, stdout=out, stderr=err,
-                                   text=True, encoding='utf-8', **options)
+                                   text=True, encoding='utf-8', **new_process_group())
         try:
             try:
                 process.stdin.write(prompt)

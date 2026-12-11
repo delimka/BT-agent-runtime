@@ -6,6 +6,8 @@ Docs: references/runner.md, section "Verification gate". Task: docs/backlog/V005
 import json
 import subprocess
 
+from runtime_common.files import now
+
 from . import fingerprint, report
 from .executor import CANCELLED, run_check
 from .manifest import ManifestError, load_trusted
@@ -80,7 +82,7 @@ def verify(workspace, task, manifest_path, roots, expected_digest, run_dir, log=
 
 def _unverifiable(directory, run_id, task, manifest, reason):
     record = {'schema': report.SCHEMA, 'version': report.VERSION, 'run_id': run_id, 'task': task,
-              'created_utc': report.now(), 'manifest': {'path': str(manifest.path) if manifest else None,
+              'created_utc': now(), 'manifest': {'path': str(manifest.path) if manifest else None,
                                                         'digest': manifest.digest if manifest else None},
               'exclude': [], 'fingerprint_before': None, 'fingerprint_after': None, 'changed_during_checks': [],
               'checks': [], 'result': report.RESULT_FAILED, 'reason': reason}

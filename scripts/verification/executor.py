@@ -9,7 +9,8 @@ from pathlib import Path
 import subprocess
 import time
 
-from agent_handoff.processes import terminate_tree
+from runtime_common.paths import inside
+from runtime_common.processes import new_process_group, terminate_tree
 
 OUTPUT_LIMIT_BYTES = 8 * 1024 * 1024
 DIAGNOSTIC_BYTES = 4096
@@ -92,7 +93,7 @@ def run_check(check, workspace, log_dir, index, output_limit=OUTPUT_LIMIT_BYTES,
         cwd = (workspace / check.cwd).resolve(strict=True)
     except OSError:
         cwd = None
-    if cwd is None or not cwd.is_dir() or not (cwd == workspace or cwd.is_relative_to(workspace)):
+    if cwd is None or not cwd.is_dir() or not inside(cwd, workspace):
         result.diagnostics = 'Check cwd is missing or leaves the workspace: ' + check.cwd
         log.write_text(result.diagnostics + '\n', encoding='utf-8')
         return result
@@ -108,13 +109,11 @@ def run_check(check, workspace, log_dir, index, output_limit=OUTPUT_LIMIT_BYTES,
         result.diagnostics = 'Batch-file arguments may not contain cmd.exe metacharacters; run the real executable.'
         log.write_text(result.diagnostics + '\n', encoding='utf-8')
         return result
-    options = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
-               else {'start_new_session': True})
     started = time.monotonic()
     with log.open('wb') as output:
         try:
             process = subprocess.Popen([str(executable)] + list(check.argv[1:]), cwd=cwd, stdin=subprocess.DEVNULL,
-                                       stdout=output, stderr=subprocess.STDOUT, **options)
+                                       stdout=output, stderr=subprocess.STDOUT, **new_process_group())
         except FileNotFoundError:
             result.outcome = MISSING_EXECUTABLE
             result.diagnostics = 'Executable could not be started: ' + str(executable)

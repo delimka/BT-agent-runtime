@@ -35,6 +35,6 @@ logs, local runner settings or credentials into it. If you copy or archive it fo
 1. Delete every `__pycache__/` directory and `*.pyc` file recursively. Compiled caches embed the absolute
    path of the machine that ran the tests. Run the tests with `python -B` to avoid creating them.
 2. Include only `SKILL.md`, `agents/`, `assets/`, `references/`, `scripts/*.py`, `scripts/*.ps1`,
-   the complete `scripts/agent_handoff/` and `scripts/verification/` Python packages, `scripts/fixtures/` and the
-   repository's top-level documentation and license.
+   the complete `scripts/agent_handoff/`, `scripts/verification/` and `scripts/runtime_common/` Python
+   packages, `scripts/fixtures/` and the repository's top-level documentation and license.
 3. Search the result for usernames, home-directory paths and email addresses before sharing.

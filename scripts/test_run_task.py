@@ -15,6 +15,7 @@ from unittest import mock
 sys.dont_write_bytecode = True  # No run_task cache; also run with `python -B` (see SKILL.md).
 import run_task  # noqa: E402
 from agent_handoff import events, processes, providers, quota, state  # noqa: E402
+from runtime_common import files, processes as common_processes  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / 'fixtures'
 # Recorded 2026-12-10: Claude Code 2.1.341 stream-json and a Codex 0.130.0 rollout file.
@@ -540,9 +541,9 @@ class RunnerTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(command, kwargs.get('timeout'))
             return real_run(command, *args, **kwargs)
 
-        with mock.patch.object(processes.subprocess, 'run', hung_taskkill):
+        with mock.patch.object(common_processes.subprocess, 'run', hung_taskkill):
             with self.assertRaises(OSError):
-                processes.terminate_tree(child)
+                common_processes.terminate_tree(child)
         self.assertIsNotNone(child.poll())
 
     # A briefly locked target (sync client, editor) is retried instead of failing.
@@ -555,7 +556,7 @@ class RunnerTests(unittest.TestCase):
         release.start()
         self.addCleanup(release.cancel)
         started = time.monotonic()
-        state.atomic_write(target, 'new\n')
+        files.atomic_write(target, 'new\n')
         self.assertGreater(time.monotonic() - started, 0.1)
         self.assertEqual(target.read_text(), 'new\n')
         self.assertEqual([path.name for path in self.workspace.glob('.locked.md*')], [])

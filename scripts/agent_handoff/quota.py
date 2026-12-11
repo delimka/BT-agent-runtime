@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import time
 
-from .state import atomic_write, now
+from runtime_common.files import atomic_write, now
 
 DEFAULT_QUOTA_THRESHOLD = 0.85
 THRESHOLD_ENV = 'AGENT_RUNNER_QUOTA_THRESHOLD'

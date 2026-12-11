@@ -4,11 +4,12 @@ The digest detects corruption and interrupted writes; it is not a signature.
 Docs: references/runner.md, section "Verification gate". Task: docs/backlog/V004-evidence.md.
 """
 
-import hashlib
 import json
 from pathlib import Path
 
-from agent_handoff.state import atomic_write, now
+from runtime_common.digest import canonical, sha256
+from runtime_common.files import atomic_write, now
+
 from .executor import PASSED
 
 SCHEMA = 'agent-handoff/verification-evidence'
@@ -26,10 +27,8 @@ class EvidenceError(ValueError):
     """The evidence record is missing, corrupt or not the version this runtime writes."""
 
 
-def _canonical(record):
-    content = {key: value for key, value in record.items() if key != 'record_digest'}
-    return json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode(
-        'utf-8', errors='surrogateescape')
+def _digest(record):
+    return sha256(canonical({key: value for key, value in record.items() if key != 'record_digest'}))
 
 
 def passes(record, manifest_checks):
@@ -69,7 +68,7 @@ def build(run_id, task, manifest, exclude, before, after, changed, results, reas
 
 def write(path, record):
     record = dict(record)
-    record['record_digest'] = 'sha256:' + hashlib.sha256(_canonical(record)).hexdigest()
+    record['record_digest'] = _digest(record)
     atomic_write(path, json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) + '\n')
     return record
 
@@ -91,7 +90,7 @@ def load(path):
         raise EvidenceError('Unsupported verification evidence version.')
     if set(record) != FIELDS:
         raise EvidenceError('Verification evidence has missing or unknown fields.')
-    if record['record_digest'] != 'sha256:' + hashlib.sha256(_canonical(record)).hexdigest():
+    if record['record_digest'] != _digest(record):
         raise EvidenceError('Verification evidence is corrupt or was modified.')
     return record
 

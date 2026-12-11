@@ -33,9 +33,9 @@ After V006 is validated, BT Labs adopts a reviewed commit through
 [V007](https://github.com/delimka/BT-labs/blob/main/docs/engineering/backlog/V007-runtime-integration.md).
 
 The package is `scripts/verification/`, separate from `agent_handoff`: `manifest.py`, `executor.py`,
-`fingerprint.py`, `report.py` and `gate.py`, which sequences them for one review request. It reuses
-`agent_handoff` only for process-tree termination and atomic writes. `application.py` calls `gate.py`; it does
-not duplicate the package's rules.
+`fingerprint.py`, `report.py` and `gate.py`, which sequences them for one review request. It uses
+`scripts/runtime_common/` for process groups, atomic writes, path checks and digests, and never imports
+`agent_handoff`. `application.py` calls `gate.py`; it does not duplicate the package's rules.
 
 V006 results (2026-12-11, Windows 11, Python 3.11.0): 92 tests passed, 1 skipped (symbolic links not
 permitted for this account). Nine faults were restored one at a time in a copy of the package: skipping
@@ -48,6 +48,10 @@ CI ([run 48784915771](https://github.com/delimka/BT-agent-runtime/actions/runs/4
 windows-latest and ubuntu-latest with Python 3.10 and 3.13. Windows skipped none; Ubuntu skipped 3
 Windows-only tests (batch files, taskkill, locked-file replacement). A smoke run of the gate on this
 repository, with its own suite as the check, passed and its evidence re-validated as fresh.
+
+After shared helpers moved to `scripts/runtime_common/` (2026-12-11): 93 tests passed on Windows with 1
+skip. The fault run was repeated with two import-direction faults added; all 11 faults were caught and
+the unmodified copy passed.
 The outcomes still need owner review before a commit is selected for V007.
 
 ## Later phases
