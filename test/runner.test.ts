@@ -438,7 +438,9 @@ describe('process control', () => {
       writeFileSync(target, 'old\n');
       // Node opens files with delete sharing, so hold the lock from PowerShell, which does not.
       const holder = spawn('powershell', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-        '$f = [IO.File]::Open($env:LOCK_TARGET, "Open", "Read", "Read"); "locked"; Start-Sleep -Milliseconds 700; $f.Close()'],
+        // .NET calls only: a cmdlet such as Start-Sleep can load its module for seconds on a cold machine.
+        '$f = [IO.File]::Open($env:LOCK_TARGET, "Open", "Read", "Read"); [Console]::Out.WriteLine("locked"); ' +
+        '[Console]::Out.Flush(); [Threading.Thread]::Sleep(300); $f.Close()'],
       { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, LOCK_TARGET: target } });
       let output = '';
       await new Promise<void>((done, fail) => {
