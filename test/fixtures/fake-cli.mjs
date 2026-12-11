@@ -1,6 +1,6 @@
 // A fake Claude or Codex CLI for runner tests; copied into the workspace as claude.mjs and codex.mjs.
 // The file name picks the provider; scenario.json in the working directory picks the behavior.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,7 +18,8 @@ const setStatus = (status) => {
 };
 const stopRequested = () => {
   try {
-    return readdirSync('docs/.agent-runs').some((run) => existsSync(join('docs/.agent-runs', run, 'quota-threshold.txt')));
+    const marker = /check whether ("(?:[^"\\]|\\.)*") exists/.exec(prompt);
+    return marker !== null && existsSync(JSON.parse(marker[1]));
   } catch {
     return false;
   }
@@ -29,6 +30,10 @@ if (args[0] === '--help') {
   print('Options:\n  --permission-mode <mode>   Permission mode to use for the session\n' +
     '                             (choices: ' + modes.map((mode) => '"' + mode + '"').join(', ') + ')');
   process.exit(0);
+}
+if (args[0] === 'exec' && args[1] === '--help') {
+  print(testCase.exec_help ?? ('Options:\n' + (testCase.approve_for_me === false ? '' : '  --approve-for-me  Automatically review approvals')));
+  process.exit(testCase.help_exit ?? 0);
 }
 if (args[0] === 'auth' && args[1] === 'status') {
   print(JSON.stringify({ loggedIn: true, authMethod: testCase.auth ?? 'claude.ai' }));
@@ -48,6 +53,11 @@ if (testCase.rollout) {
   const day = join(process.env.CODEX_HOME, 'sessions', '2026', '12', '10');
   mkdirSync(day, { recursive: true });
   writeFileSync(join(day, 'rollout-run.jsonl'), testCase.rollout.map((event) => JSON.stringify(event) + '\n').join(''));
+}
+if (testCase.check_stop_on_start && stopRequested()) {
+  setStatus('waiting_for_quota');
+  emit(provider === 'claude' ? { type: 'result', is_error: false, subtype: 'success' } : { type: 'turn.completed' });
+  process.exit(0);
 }
 if (testCase.await_stop) {
   // Behave like an agent: finish the step, checkpoint, set waiting_for_quota and end the session.

@@ -12,6 +12,9 @@ import { RunnerError } from './state.ts';
 export type Provider = 'claude' | 'codex';
 export const SAFE_CLAUDE_MODES = ['acceptEdits', 'auto', 'dontAsk', 'manual', 'default', 'plan'];
 export const DEFAULT_CLAUDE_MODE = 'acceptEdits';
+export const SAFE_CODEX_MODES = ['sandbox', 'auto'] as const;
+export type CodexMode = typeof SAFE_CODEX_MODES[number];
+export const DEFAULT_CODEX_MODE: CodexMode = 'sandbox';
 export const REFUSED_ENV_FLAGS = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
 export const REFUSED_ENV_VALUES = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_BASE_URL'];
@@ -75,6 +78,15 @@ export function checkClaudeMode(mode: string, command: string[], workspace: stri
   }
 }
 
+export function checkCodexMode(mode: CodexMode, command: string[], workspace: string): void {
+  if (mode !== 'auto') return;
+  const result = capture(command, ['exec', '--help'], workspace);
+  // Match a whole option token, never a similarly named flag or a prose substring.
+  if (result.status !== 0 || !/^\s*--approve-for-me(?=\s|$)/m.test(result.stdout)) {
+    throw new RunnerError('Installed Codex CLI does not list --approve-for-me; auto mode is unavailable.');
+  }
+}
+
 export function checkSubscription(provider: Provider, command: string[], workspace: string): void {
   checkEnvironment();
   const result = capture(command, provider === 'claude' ? ['auth', 'status'] : ['login', 'status'], workspace);
@@ -97,12 +109,14 @@ export function checkSubscription(provider: Provider, command: string[], workspa
   }
 }
 
-export function invocation(provider: Provider, command: string[], writeDirs: string[], claudeMode: string): string[] {
+export function invocation(provider: Provider, command: string[], writeDirs: string[], claudeMode: string,
+  codexMode: CodexMode = DEFAULT_CODEX_MODE): string[] {
   // Always explicit, so a user-level bypass default is never inherited.
   const result = provider === 'claude'
     ? [...command, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', claudeMode]
     : [...command, 'exec', '--json', '--sandbox', 'workspace-write',
       '-c', 'model_provider="openai"', '-c', 'forced_login_method="chatgpt"'];
+  if (provider === 'codex' && codexMode === 'auto') result.push('--approve-for-me');
   for (const path of writeDirs) result.push('--add-dir', path);
   return provider === 'codex' ? [...result, '-'] : result;
 }

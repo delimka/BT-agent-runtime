@@ -12,7 +12,8 @@ import { loadTrusted, type Manifest } from '../verification/manifest.ts';
 import * as report from '../verification/report.ts';
 import { InterruptedError, execute } from './processes.ts';
 import {
-  DEFAULT_CLAUDE_MODE, type Provider, SAFE_CLAUDE_MODES, checkClaudeMode, checkSubscription, commandFor, invocation,
+  DEFAULT_CLAUDE_MODE, DEFAULT_CODEX_MODE, type CodexMode, type Provider, SAFE_CLAUDE_MODES, SAFE_CODEX_MODES,
+  checkClaudeMode, checkCodexMode, checkSubscription, commandFor, invocation,
 } from './providers.ts';
 import { STOP_FILE, observedUsage, orderProviders, overThreshold, saveUsage, type Windows } from './quota.ts';
 import {
@@ -29,6 +30,7 @@ export interface RunArgs {
   claudeCli: string | null;
   codexCli: string | null;
   claudeMode: string | null;
+  codexMode: string | null;
   writeDir: string[];
   timeout: number;
   quotaThreshold: number;
@@ -43,8 +45,8 @@ export interface RunArgs {
 }
 
 type Attempt = Record<string, unknown>;
-const SETTINGS: Record<string, 'claudeCli' | 'codexCli' | 'claudeMode'> = {
-  claude_cli: 'claudeCli', codex_cli: 'codexCli', claude_mode: 'claudeMode',
+const SETTINGS: Record<string, 'claudeCli' | 'codexCli' | 'claudeMode' | 'codexMode'> = {
+  claude_cli: 'claudeCli', codex_cli: 'codexCli', claude_mode: 'claudeMode', codex_mode: 'codexMode',
 };
 
 const other = (provider: Provider): Provider => (provider === 'claude' ? 'codex' : 'claude');
@@ -61,7 +63,7 @@ function loadSettings(args: RunArgs, path: string): void {
     throw new RunnerError('Local settings are not valid JSON: ' + (error as Error).message);
   }
   if (!isRecord(settings) || Object.keys(settings).some((key) => !(key in SETTINGS))) {
-    throw new RunnerError('Local settings support only claude_cli, codex_cli and claude_mode.');
+    throw new RunnerError('Local settings support only claude_cli, codex_cli, claude_mode and codex_mode.');
   }
   for (const [key, value] of Object.entries(settings)) {
     if (typeof value !== 'string') throw new RunnerError('Local settings values must be strings.');
@@ -164,6 +166,11 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
     throw new RunnerError('Unsupported Claude permission mode; bypass modes are refused.');
   }
   const claudeMode = args.claudeMode;
+  args.codexMode ??= DEFAULT_CODEX_MODE;
+  if (!SAFE_CODEX_MODES.includes(args.codexMode as CodexMode)) {
+    throw new RunnerError('Unsupported Codex mode; bypass modes are refused.');
+  }
+  const codexMode = args.codexMode as CodexMode;
   const handoff = within(workspace, args.handoff);
   if (args.init) {
     initialize(workspace, handoff, settingsPath);
@@ -175,6 +182,7 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
       const command = commandFor(provider, cli(args, provider));
       checkSubscription(provider, command, workspace);
       if (provider === 'claude') checkClaudeMode(claudeMode, command, workspace);
+      else checkCodexMode(codexMode, command, workspace);
       console.log(provider + ': subscription login verified');
     }
     return 0;
@@ -217,7 +225,8 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
     for (const provider of providers) {
       const command = commandFor(provider, cli(args, provider));
       if (provider === 'claude') checkClaudeMode(claudeMode, command, workspace);
-      console.log(jsonList(invocation(provider, command, writeDirs, claudeMode)));
+      else checkCodexMode(codexMode, command, workspace);
+      console.log(jsonList(invocation(provider, command, writeDirs, claudeMode, codexMode)));
     }
     return 0;
   }
@@ -249,6 +258,7 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
         command = commandFor(provider, cli(args, provider));
         checkSubscription(provider, command, workspace);
         if (provider === 'claude') checkClaudeMode(claudeMode, command, workspace);
+      else checkCodexMode(codexMode, command, workspace);
       } catch (error) {
         checkpoint(handoff, runDir, task, provider, 'authentication_or_configuration_failed', attempts);
         throw error;
@@ -270,7 +280,7 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
       let outcome: string;
       let reason: string | null;
       try {
-        [outcome, reason] = await execute(invocation(provider, command, writeDirs, claudeMode), text, workspace, runDir,
+        [outcome, reason] = await execute(invocation(provider, command, writeDirs, claudeMode, codexMode), text, workspace, runDir,
           provider, args.timeout, { watch, grace: args.quotaGrace, poll: args.usagePoll, signal });
       } catch (error) {
         const interrupted = error instanceof InterruptedError;

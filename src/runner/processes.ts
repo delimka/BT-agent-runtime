@@ -2,7 +2,7 @@
 // Docs: references/runner.md.
 
 import { type ChildProcess, spawn } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, openSync, rmSync } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
 import { atomicWrite } from '../common/files.ts';
@@ -55,6 +55,8 @@ export interface ExecuteOptions {
 export async function execute(command: string[], prompt: string, workspace: string, run: string, provider: string,
   timeoutSeconds: number, options: ExecuteOptions = {}): Promise<[string, string | null]> {
   const { watch = null, grace = DEFAULT_QUOTA_GRACE, poll = USAGE_POLL_SECONDS, signal } = options;
+  // The prompt uses this compatible path for every attempt; a previous provider's request is spent.
+  rmSync(join(run, STOP_FILE), { force: true });
   const stdout = join(run, provider + '.jsonl');
   const stderr = join(run, provider + '.stderr.log');
   let reason: string | null = null; // Set only when the stop request was written during this run.

@@ -43,10 +43,10 @@ Options:
 - `--claude-cli` / `--codex-cli`: select an installed executable when PATH points to another version.
   Windows npm `.cmd` shims use the companion PowerShell script without shell command interpolation; a `.js`,
   `.mjs` or `.cjs` entry point runs with the same Node.js as the runner.
-  These paths and `claude_mode` may also live in private `docs/agent-runner.local.json`; explicit flags win.
+  These paths, `claude_mode` and `codex_mode` may also live in private `docs/agent-runner.local.json`; explicit flags win.
   Use `--settings` for another workspace-relative JSON location. Keep this customer configuration out of the
   distributable package. `scripts/run_task.ps1` is a Windows convenience launcher with task, start,
-  write-dir, timeout, Claude-mode, verify-manifest, verify-root and check-evidence flags; it checks the Node
+  write-dir, timeout, Claude-mode, Codex-mode, verify-manifest, verify-root and check-evidence flags; it checks the Node
   version and starts `src/run-task.ts`.
 - `--write-dir`: explicitly add a working directory when task files and app code are in different repositories.
 - `--claude-mode`: Claude permission mode, always passed explicitly so a user-level default is never
@@ -54,6 +54,9 @@ Options:
   existing allow rules and are denied unattended). `auto` opts into Claude's automatic permission review.
   `bypassPermissions` is refused. The mode must appear in the installed `claude --help` choices; for example
   newer CLIs replaced `default` with `manual`.
+- `--codex-mode`: `sandbox` (default) or `auto`. Auto adds `--approve-for-me` for Codex automatic approval
+  review only when the installed `codex exec --help` advertises that exact flag; otherwise the run stops
+  before Codex starts. The sandbox stays `workspace-write`. Bypass and full-access modes are refused.
 - `--quota-threshold`: used fraction of any usage window (0 to 1) at which work moves to the other provider.
   Default `0.85`, or the `AGENT_RUNNER_QUOTA_THRESHOLD` environment variable. `1` switches only at a spent
   window.
@@ -62,7 +65,7 @@ Options:
 - `--timeout`: seconds per provider (default 3600). A timeout stops the process tree and records a blocker;
   it does not switch providers. Inspect previously detached work before retrying.
 
-Codex runs with `--sandbox workspace-write` and existing approval rules. No bypass, full-access, trust or
+Codex runs with `--sandbox workspace-write` and the selected approval review mode. No bypass, full-access, trust or
 model-selection flags are added. The runner explicitly selects OpenAI and ChatGPT login for Codex.
 
 Before each attempt the runner writes `started` and updates the common document. It stores stdout/stderr
@@ -90,7 +93,8 @@ usage for the 5-hour and 7-day windows:
 Before a run, a provider with a window at or above the threshold is not started, and when the weekly usage of
 both providers is known the one with more weekly headroom goes first (`--start` breaks ties and applies when
 usage is unknown). During a run the runner checks usage every `--usage-poll` seconds. At the threshold it
-writes `quota-threshold.txt` in the run directory and records the reason. The prompt tells the agent to check
+writes `quota-threshold.txt` in the run directory and records the reason. The marker is removed before
+each provider attempt starts, so a previous provider's stop request cannot stop the next provider. The prompt tells the agent to check
 for that file after each step and, when it exists, to update the task handoff, set `waiting_for_quota` and end
 the session. Usage first seen after the run ended is only recorded; it does not relabel the run's outcome.
 After `--quota-grace` seconds the runner stops the process tree. Then the task is set to

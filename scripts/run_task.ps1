@@ -4,6 +4,7 @@ param(
     [ValidateSet('claude', 'codex')][string]$Start = 'claude',
     [string[]]$WriteDir = @(),
     [ValidateSet('acceptEdits', 'auto', 'dontAsk', 'manual', 'default', 'plan')][string]$ClaudeMode,
+    [ValidateSet('sandbox', 'auto')][string]$CodexMode,
     [double]$Timeout = 0,
     [double]$QuotaThreshold = 0,
     [string]$VerifyManifest,
@@ -22,6 +23,7 @@ $runnerArguments = @((Join-Path $PSScriptRoot '..\src\run-task.ts'), '--workspac
     '--task', $Task, '--start', $Start)
 foreach ($directory in $WriteDir) { $runnerArguments += @('--write-dir', $directory) }
 if ($ClaudeMode) { $runnerArguments += @('--claude-mode', $ClaudeMode) }
+if ($CodexMode) { $runnerArguments += @('--codex-mode', $CodexMode) }
 if ($Timeout -gt 0) { $runnerArguments += @('--timeout', [string]$Timeout) }
 if ($QuotaThreshold -gt 0) {
     $runnerArguments += @('--quota-threshold', $QuotaThreshold.ToString([Globalization.CultureInfo]::InvariantCulture))

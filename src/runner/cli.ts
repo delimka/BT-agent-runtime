@@ -9,7 +9,7 @@ import { DEFAULT_QUOTA_GRACE, DEFAULT_QUOTA_THRESHOLD, THRESHOLD_ENV, USAGE_POLL
 const USAGE = [
   'usage: run-task [-h] [--workspace WORKSPACE] [--handoff HANDOFF] [--settings SETTINGS] [--task TASK]',
   '                [--start {claude,codex}] [--claude-cli CLAUDE_CLI] [--codex-cli CODEX_CLI]',
-  '                [--claude-mode CLAUDE_MODE] [--write-dir WRITE_DIR] [--timeout TIMEOUT]',
+  '                [--claude-mode CLAUDE_MODE] [--codex-mode {sandbox,auto}] [--write-dir WRITE_DIR] [--timeout TIMEOUT]',
   '                [--quota-threshold QUOTA_THRESHOLD] [--quota-grace QUOTA_GRACE] [--usage-poll USAGE_POLL]',
   '                [--verify-manifest VERIFY_MANIFEST] [--verify-root VERIFY_ROOT]',
   '                [--init | --doctor | --dry-run | --check-evidence]',
@@ -30,6 +30,8 @@ const HELP = [
   '  --codex-cli CODEX_CLI',
   '  --claude-mode CLAUDE_MODE',
   '                        Claude permission mode (default: acceptEdits; bypass is refused)',
+  '  --codex-mode {sandbox,auto}',
+  '                        Codex approval mode (default: sandbox; auto requires --approve-for-me support)',
   '  --write-dir WRITE_DIR',
   '  --timeout TIMEOUT',
   '  --quota-threshold QUOTA_THRESHOLD',
@@ -50,11 +52,11 @@ const HELP = [
   '  --check-evidence      Check that the newest evidence for --task still matches the workspace',
 ].join('\n');
 
-type ValueField = 'workspace' | 'handoff' | 'settings' | 'task' | 'start' | 'claudeCli' | 'codexCli' | 'claudeMode' |
+type ValueField = 'workspace' | 'handoff' | 'settings' | 'task' | 'start' | 'claudeCli' | 'codexCli' | 'claudeMode' | 'codexMode' |
   'writeDir' | 'timeout' | 'quotaThreshold' | 'quotaGrace' | 'usagePoll' | 'verifyManifest' | 'verifyRoot';
 const VALUES: Record<string, ValueField> = {
   '--workspace': 'workspace', '--handoff': 'handoff', '--settings': 'settings', '--task': 'task', '--start': 'start',
-  '--claude-cli': 'claudeCli', '--codex-cli': 'codexCli', '--claude-mode': 'claudeMode', '--write-dir': 'writeDir',
+  '--claude-cli': 'claudeCli', '--codex-cli': 'codexCli', '--claude-mode': 'claudeMode', '--codex-mode': 'codexMode', '--write-dir': 'writeDir',
   '--timeout': 'timeout', '--quota-threshold': 'quotaThreshold', '--quota-grace': 'quotaGrace',
   '--usage-poll': 'usagePoll', '--verify-manifest': 'verifyManifest', '--verify-root': 'verifyRoot',
 };
@@ -80,7 +82,7 @@ const invalid = (flag: string, value: string) => 'argument ' + flag + ": invalid
 export function parse(argv: string[]): RunArgs | null {
   const args: RunArgs = {
     workspace: process.cwd(), handoff: 'docs/HANDOFF.md', settings: 'docs/agent-runner.local.json', task: null,
-    start: 'claude', claudeCli: null, codexCli: null, claudeMode: null, writeDir: [], timeout: 3600,
+    start: 'claude', claudeCli: null, codexCli: null, claudeMode: null, codexMode: null, writeDir: [], timeout: 3600,
     quotaThreshold: DEFAULT_QUOTA_THRESHOLD, quotaGrace: DEFAULT_QUOTA_GRACE, usagePoll: USAGE_POLL_SECONDS,
     verifyManifest: null, verifyRoot: null, init: false, doctor: false, dryRun: false, checkEvidence: false,
   };

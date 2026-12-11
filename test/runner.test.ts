@@ -667,3 +667,132 @@ describe('usage thresholds', () => {
   });
 });
 
+
+
+describe('attempt isolation and Codex approval review', () => {
+  for (const first of ['claude', 'codex']) {
+    test(first + ' threshold marker cannot stop the alternate provider', () => {
+      const crossing = { usage: [first === 'claude' ? claudeUsage(0.40, 0.88) : codexUsage(88, 10)], await_stop: true };
+      const alternate = { check_stop_on_start: true };
+      w.scenario(first === 'claude' ? crossing : alternate, first === 'codex' ? crossing : alternate);
+      const result = w.invoke('--task', 'task.md', '--start', first, '--usage-poll', '0.1');
+      assert.equal(result.returncode, 0, result.stderr);
+      assert.deepEqual(w.calls(), first === 'claude' ? ['claude', 'codex'] : ['codex', 'claude']);
+      assert.equal(w.fields().status, 'review');
+      assert.deepEqual(w.attempts().map((attempt) => attempt['status']), ['quota_threshold', 'success']);
+    });
+  }
+
+  test('an alternate permission failure after a threshold is not both quotas exhausted', () => {
+    w.scenario({ usage: [claudeUsage(0.40, 0.88)], await_stop: true }, { mode: 'failure', check_stop_on_start: true });
+    const result = w.invoke('--task', 'task.md', '--usage-poll', '0.1');
+    assert.equal(result.returncode, 1, result.stderr);
+    assert.deepEqual(w.calls(), ['claude', 'codex']);
+    assert.equal(w.fields().status, 'blocked');
+    assert.deepEqual(w.attempts().map((attempt) => attempt['status']), ['quota_threshold', 'failed']);
+  });
+
+  test('Codex defaults to sandbox mode without automatic approval review', () => {
+    w.scenario();
+    const result = w.invoke('--task', 'task.md', '--start', 'codex');
+    assert.equal(result.returncode, 0, result.stderr);
+    const argv = JSON.parse(readFileSync(w.path('codex.argv.json'), 'utf8'));
+    assert.ok(argv.includes('workspace-write'));
+    assert.ok(!argv.includes('--approve-for-me'));
+    assert.ok(!argv.includes('--dangerously-bypass-approvals-and-sandbox'));
+  });
+
+  test('Codex auto mode adds only the supported approval review flag', () => {
+    w.scenario();
+    const result = w.invoke('--task', 'task.md', '--start', 'codex', '--codex-mode', 'auto');
+    assert.equal(result.returncode, 0, result.stderr);
+    const argv = JSON.parse(readFileSync(w.path('codex.argv.json'), 'utf8'));
+    assert.ok(argv.includes('--approve-for-me'));
+    assert.ok(argv.includes('workspace-write'));
+    assert.ok(!argv.includes('--dangerously-bypass-approvals-and-sandbox'));
+  });
+
+  test('Codex mode comes from settings and an explicit flag wins', () => {
+    w.scenario();
+    writeFileSync(w.path('docs', 'agent-runner.local.json'), JSON.stringify({ codex_mode: 'auto' }));
+    let result = w.invoke('--task', 'task.md', '--start', 'codex');
+    assert.equal(result.returncode, 0, result.stderr);
+    assert.ok(JSON.parse(readFileSync(w.path('codex.argv.json'), 'utf8')).includes('--approve-for-me'));
+    taskState(w.path('task.md'), 'in_progress', 'codex');
+    result = w.invoke('--task', 'task.md', '--start', 'codex', '--codex-mode', 'sandbox');
+    assert.equal(result.returncode, 0, result.stderr);
+    assert.ok(!JSON.parse(readFileSync(w.path('codex.argv.json'), 'utf8')).includes('--approve-for-me'));
+  });
+
+  test('an installed Codex without automatic approval support refuses auto before model start', () => {
+    w.scenario('success', { approve_for_me: false });
+    const result = w.invoke('--task', 'task.md', '--start', 'codex', '--codex-mode', 'auto');
+    assert.equal(result.returncode, 1);
+    assert.match(result.stderr, /does not list.*--approve-for-me/);
+    assert.deepEqual(w.calls(), []);
+  });
+
+  test('a failed Codex help probe refuses auto before model start', () => {
+    w.scenario('success', { help_exit: 1 });
+    const result = w.invoke('--task', 'task.md', '--start', 'codex', '--codex-mode', 'auto');
+    assert.equal(result.returncode, 1);
+    assert.match(result.stderr, /does not list.*--approve-for-me/);
+    assert.deepEqual(w.calls(), []);
+  });
+
+  test('Codex bypass and unknown modes are refused from settings', () => {
+    w.scenario();
+    for (const mode of ['dangerously-bypass-approvals-and-sandbox', 'danger-full-access', 'trust', '']) {
+      writeFileSync(w.path('docs', 'agent-runner.local.json'), JSON.stringify({ codex_mode: mode }));
+      const result = w.invoke('--task', 'task.md', '--start', 'codex');
+      assert.equal(result.returncode, 1);
+      assert.match(result.stderr, /Unsupported Codex.*bypass modes are refused/);
+      assert.deepEqual(w.calls(), []);
+    }
+  });
+});
+
+describe('Codex mode boundaries', () => {
+  test('CLI auto overrides the sandbox setting', () => {
+    w.scenario();
+    writeFileSync(w.path('docs', 'agent-runner.local.json'), JSON.stringify({ codex_mode: 'sandbox' }));
+    const result = w.invoke('--task', 'task.md', '--start', 'codex', '--codex-mode', 'auto');
+    assert.equal(result.returncode, 0, result.stderr);
+    assert.ok(JSON.parse(readFileSync(w.path('codex.argv.json'), 'utf8')).includes('--approve-for-me'));
+  });
+
+  test('similarly named options and prose do not advertise auto support', () => {
+    for (const exec_help of ['Options:\n  --approve-for-me-later', 'This version lacks --approve-for-me support.']) {
+      w.scenario('success', { exec_help });
+      const result = w.invoke('--task', 'task.md', '--start', 'codex', '--codex-mode', 'auto');
+      assert.equal(result.returncode, 1, result.stderr);
+      assert.match(result.stderr, /does not list.*--approve-for-me/);
+      assert.deepEqual(w.calls(), []);
+    }
+  });
+
+  test('CLI bypass and unknown modes are refused', () => {
+    w.scenario();
+    for (const mode of ['dangerously-bypass-approvals-and-sandbox', 'danger-full-access', 'trust']) {
+      const result = w.invoke('--task', 'task.md', '--start', 'codex', '--codex-mode=' + mode);
+      assert.equal(result.returncode, 1);
+      assert.match(result.stderr, /Unsupported Codex.*bypass modes are refused/);
+      assert.deepEqual(w.calls(), []);
+    }
+  });
+
+  test('PowerShell forwards Codex auto mode', { skip: !WINDOWS }, () => {
+    w.scenario();
+    writeFileSync(w.path('docs', 'agent-runner.local.json'), JSON.stringify({
+      claude_cli: w.path('claude.mjs'), codex_cli: w.path('codex.mjs'),
+    }));
+    const result = spawnSync('powershell', ['-NoLogo', '-NoProfile', '-File',
+      join(REPOSITORY, 'scripts', 'run_task.ps1'), '-Task', 'task.md', '-Workspace', w.workspace,
+      '-Start', 'codex', '-CodexMode', 'auto'], {
+      cwd: w.workspace, env: w.env, encoding: 'utf8', timeout: 30000,
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(JSON.parse(readFileSync(w.path('codex.argv.json'), 'utf8')).includes('--approve-for-me'));
+  });
+});
