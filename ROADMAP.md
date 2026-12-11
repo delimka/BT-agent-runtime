@@ -62,6 +62,21 @@ launcher. 103 tests passed on Windows (2 skipped: symbolic links, POSIX signals)
 17 faults; all were caught and the unmodified copy passed.
 The outcomes still need owner review before a commit is selected for V007.
 
+## Before Phase 2: TypeScript port
+
+Decided 2026-12-11: the runtime moves from Python to TypeScript before Phase 2, so later phases are built
+once. The goal is a tool for AI-driven engineering and agent builders that needs no Python. Claude Code and
+Codex already run on Node, and the MCP SDK (Phase 5) is first-class in TypeScript. Node >= 22.18 runs the
+`.ts` sources directly; TypeScript itself is only a dev dependency for type-checking.
+
+| Task | Deliverable | Depends on | Status |
+|---|---|---|---|
+| [T001](docs/backlog/T001-typescript-core.md) | Toolchain, shared infrastructure, verification | V006 | Implemented; CI pending |
+| [T002](docs/backlog/T002-typescript-runner.md) | Runner with the same flags and rules | T001 | Planned |
+| [T003](docs/backlog/T003-typescript-switch.md) | Switch entry points, remove Python, BT Labs adoption | T002 | Planned |
+
+Behavior and file formats stay the same; the Python suite is the parity reference until T003.
+
 ## Later phases
 
 | Phase | Runtime work | Consumer work |

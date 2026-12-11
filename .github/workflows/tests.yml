@@ -28,3 +28,28 @@ jobs:
       # The tests create throwaway Git repositories and fake CLIs; no model, account or network is used.
       - name: Run tests
         run: python -B -m unittest discover -s scripts -p "test_*.py" -v
+
+  # TypeScript port (T001-T003): runs alongside the Python suite until T003 removes Python.
+  test-node:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        # Oldest supported (type stripping without a flag) and current LTS.
+        node: ['22.18', '24']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      # Dev dependencies are type-checking only (typescript, @types/node); install exactly from the lockfile.
+      - name: Install type-checking tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Type-check
+        run: npm run typecheck
+      - name: Run tests
+        run: npm test

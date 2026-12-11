@@ -63,7 +63,17 @@ copy and owns its app-development roles, skills and studio workflow. Runtime cha
 Phase 1 (independent verification, V001-V006) is implemented and awaits review; validated recovery and MCP
 are planned. Start with [ROADMAP.md](ROADMAP.md).
 
-To run the suite:
+The runtime is being ported to TypeScript before Phase 2 ([plan](ROADMAP.md#before-phase-2-typescript-port)).
+`src/` holds the ported layers; the Python runner stays the working entry point until T003. The TypeScript
+code needs Node 22.18+ and no runtime dependencies; `typescript` and `@types/node` are dev-only:
+
+```sh
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+```
+
+To run the Python suite:
 
 ```sh
 python -B -m unittest discover -s scripts -p "test_*.py"
