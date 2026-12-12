@@ -56,24 +56,4 @@ The entry point is [src/run-task.ts](src/run-task.ts).
 `application.ts` and `gate.ts` hold the runtime's rules; the other modules are mechanisms. Business approval
 policy, roles and app requirements belong to the consuming project (BT Labs), not here.
 
-## Ownership and next work
 
-This repository is the source of runtime code. [BT Labs](https://github.com/delimka/BT-labs) uses a pinned
-copy and owns its app-development roles, skills and studio workflow. Runtime changes start here.
-
-Phase 1 (independent verification, V001-V006) is implemented and awaits review; validated recovery and MCP
-are planned. Start with [ROADMAP.md](ROADMAP.md).
-
-The runtime was ported from Python to TypeScript before Phase 2 ([plan](ROADMAP.md#before-phase-2-typescript-port));
-behavior and file formats stayed the same. Running needs nothing beyond Node; `typescript` and `@types/node` are
-dev-only type-checking tools:
-
-```sh
-npm ci --ignore-scripts
-npm run typecheck
-npm test
-```
-
-Results are in [Actions](https://github.com/delimka/BT-agent-runtime/actions) and the backlog files.
-
-MIT. See [LICENSE](LICENSE).
