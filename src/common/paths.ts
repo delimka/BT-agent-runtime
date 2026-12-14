@@ -29,3 +29,20 @@ export function posixRelative(root: string, path: string): string {
 export function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
+
+/**
+ * True if `given` (as written) or `real` (its resolved target) lies in any of `roots`, each compared both as
+ * given and resolved. Used to keep owner files out of every agent-writable location.
+ */
+export function insideAnyRoot(given: string, real: string, roots: string[]): boolean {
+  for (const root of roots) {
+    let resolvedRoot = resolve(root);
+    try {
+      resolvedRoot = realpathSync.native(resolvedRoot);
+    } catch {
+      // A missing root cannot contain the real path; the literal check still applies.
+    }
+    if (inside(given, resolve(root)) || inside(given, resolvedRoot) || inside(real, resolvedRoot)) return true;
+  }
+  return false;
+}

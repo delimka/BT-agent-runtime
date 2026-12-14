@@ -5,7 +5,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { sha256 } from '../common/digest.ts';
 import { isObject, JsonError, type JsonValue, parseStrictJson } from '../common/json.ts';
-import { inside } from '../common/paths.ts';
+import { insideAnyRoot } from '../common/paths.ts';
 
 export const SCHEMA = 'agent-handoff/verification-manifest';
 export const VERSION = 1;
@@ -150,17 +150,9 @@ export function loadTrusted(value: string, untrustedRoots: string[]): Manifest {
   } catch {
     throw new ManifestError('Verification manifest not found: ' + given);
   }
-  for (const root of untrustedRoots) {
-    let real = resolve(root);
-    try {
-      real = realpathSync.native(real);
-    } catch {
-      // A missing root cannot contain the manifest's real path; the literal check still applies.
-    }
-    if (inside(given, resolve(root)) || inside(given, real) || inside(resolved, real)) {
-      throw new ManifestError('Verification manifest must be outside the workspace, repository and every ' +
-        '--write-dir, where agents cannot edit it: ' + given);
-    }
+  if (insideAnyRoot(given, resolved, untrustedRoots)) {
+    throw new ManifestError('Verification manifest must be outside the workspace, repository and every ' +
+      '--write-dir, where agents cannot edit it: ' + given);
   }
   if (!statSync(resolved).isFile()) throw new ManifestError('Verification manifest must be a regular file: ' + given);
   let data: Buffer;

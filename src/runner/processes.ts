@@ -2,11 +2,11 @@
 // Docs: references/runner.md.
 
 import { type ChildProcess, spawn } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, openSync, rmSync } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
 import { atomicWrite } from '../common/files.ts';
-import { exited, newProcessGroup, terminateTree } from '../common/processes.ts';
+import { exited, processGroupFor, terminateTree } from '../common/processes.ts';
 import { terminalOutcome } from './events.ts';
 import { DEFAULT_QUOTA_GRACE, STOP_FILE, USAGE_POLL_SECONDS } from './quota.ts';
 
@@ -44,6 +44,7 @@ export interface ExecuteOptions {
   grace?: number;
   poll?: number;
   signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv; // Default: the runner's own environment.
 }
 
 /**
@@ -54,7 +55,9 @@ export interface ExecuteOptions {
  */
 export async function execute(command: string[], prompt: string, workspace: string, run: string, provider: string,
   timeoutSeconds: number, options: ExecuteOptions = {}): Promise<[string, string | null]> {
-  const { watch = null, grace = DEFAULT_QUOTA_GRACE, poll = USAGE_POLL_SECONDS, signal } = options;
+  const { watch = null, grace = DEFAULT_QUOTA_GRACE, poll = USAGE_POLL_SECONDS, signal, env } = options;
+  // The prompt uses this compatible path for every attempt; a previous provider's request is spent.
+  rmSync(join(run, STOP_FILE), { force: true });
   const stdout = join(run, provider + '.jsonl');
   const stderr = join(run, provider + '.stderr.log');
   let reason: string | null = null; // Set only when the stop request was written during this run.
@@ -63,7 +66,8 @@ export async function execute(command: string[], prompt: string, workspace: stri
   const err = openSync(stderr, 'w');
   let child: ChildProcess;
   try {
-    child = spawn(command[0]!, command.slice(1), { cwd: workspace, stdio: ['pipe', out, err], ...newProcessGroup() });
+    child = spawn(command[0]!, command.slice(1), { cwd: workspace, env: env ?? process.env, stdio: ['pipe', out, err],
+      ...processGroupFor(command[0]!) });
   } finally {
     closeSync(out);
     closeSync(err);

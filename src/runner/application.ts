@@ -10,9 +10,11 @@ import { posixRelative, resolvePath, samePath } from '../common/paths.ts';
 import * as gate from '../verification/gate.ts';
 import { loadTrusted, type Manifest } from '../verification/manifest.ts';
 import * as report from '../verification/report.ts';
+import { type BrokerSetup, brokerOverrides, copyBrokerLog, prepareBroker } from './broker.ts';
 import { InterruptedError, execute } from './processes.ts';
 import {
-  DEFAULT_CLAUDE_MODE, type Provider, SAFE_CLAUDE_MODES, checkClaudeMode, checkSubscription, commandFor, invocation,
+  DEFAULT_CLAUDE_MODE, DEFAULT_CODEX_MODE, type CodexMode, type CodexNetwork, type Provider, SAFE_CLAUDE_MODES,
+  SAFE_CODEX_MODES, checkClaudeMode, checkCodexMode, checkSubscription, commandFor, invocation,
 } from './providers.ts';
 import { STOP_FILE, observedUsage, orderProviders, overThreshold, saveUsage, type Windows } from './quota.ts';
 import {
@@ -29,6 +31,7 @@ export interface RunArgs {
   claudeCli: string | null;
   codexCli: string | null;
   claudeMode: string | null;
+  codexMode: string | null;
   writeDir: string[];
   timeout: number;
   quotaThreshold: number;
@@ -36,6 +39,9 @@ export interface RunArgs {
   usagePoll: number;
   verifyManifest: string | null;
   verifyRoot: string | null;
+  codexNetwork: CodexNetwork;
+  brokerPolicy: string | null;
+  brokerLogDir: string | null;
   init: boolean;
   doctor: boolean;
   dryRun: boolean;
@@ -43,8 +49,8 @@ export interface RunArgs {
 }
 
 type Attempt = Record<string, unknown>;
-const SETTINGS: Record<string, 'claudeCli' | 'codexCli' | 'claudeMode'> = {
-  claude_cli: 'claudeCli', codex_cli: 'codexCli', claude_mode: 'claudeMode',
+const SETTINGS: Record<string, 'claudeCli' | 'codexCli' | 'claudeMode' | 'codexMode'> = {
+  claude_cli: 'claudeCli', codex_cli: 'codexCli', claude_mode: 'claudeMode', codex_mode: 'codexMode',
 };
 
 const other = (provider: Provider): Provider => (provider === 'claude' ? 'codex' : 'claude');
@@ -61,7 +67,7 @@ function loadSettings(args: RunArgs, path: string): void {
     throw new RunnerError('Local settings are not valid JSON: ' + (error as Error).message);
   }
   if (!isRecord(settings) || Object.keys(settings).some((key) => !(key in SETTINGS))) {
-    throw new RunnerError('Local settings support only claude_cli, codex_cli and claude_mode.');
+    throw new RunnerError('Local settings support only claude_cli, codex_cli, claude_mode and codex_mode.');
   }
   for (const [key, value] of Object.entries(settings)) {
     if (typeof value !== 'string') throw new RunnerError('Local settings values must be strings.');
@@ -138,6 +144,28 @@ function checkEvidence(workspace: string, task: string, directory: string, verif
   return 0;
 }
 
+export const AGENT_TEMP_DIRECTORY = 'tmp';
+const TEMP_VARIABLES = ['TEMP', 'TMP', 'TMPDIR'];
+
+/**
+ * The provider's environment. A network-closed Codex sandbox cannot write the system temp directories, so
+ * temp files go to a Git-ignored folder in the run directory instead.
+ */
+function providerEnvironment(provider: Provider, network: CodexNetwork, runDir: string): NodeJS.ProcessEnv {
+  if (provider !== 'codex' || network !== 'closed') return process.env;
+  const temp = join(runDir, AGENT_TEMP_DIRECTORY);
+  mkdirSync(temp, { recursive: true });
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) if (TEMP_VARIABLES.includes(name.toUpperCase())) delete env[name];
+  for (const name of TEMP_VARIABLES) env[name] = temp;
+  return env;
+}
+
+/** The `-c` values passed to Codex for the run record; the broker registration is summarised by `broker`. */
+function configOverrides(argv: string[]): string[] {
+  return argv.flatMap((arg, index) => (argv[index - 1] === '-c' && !arg.startsWith('mcp_servers.') ? [arg] : []));
+}
+
 function prompt(task: string, handoff: string, runDir: string): string {
   return 'Continue only the approved task at ' + JSON.stringify(task) + '.\n' +
     'Read AGENTS.md, ' + JSON.stringify(handoff) + ', and the full task handoff first. ' +
@@ -164,6 +192,11 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
     throw new RunnerError('Unsupported Claude permission mode; bypass modes are refused.');
   }
   const claudeMode = args.claudeMode;
+  args.codexMode ??= DEFAULT_CODEX_MODE;
+  if (!SAFE_CODEX_MODES.includes(args.codexMode as CodexMode)) {
+    throw new RunnerError('Unsupported Codex mode; bypass modes are refused.');
+  }
+  const codexMode = args.codexMode as CodexMode;
   const handoff = within(workspace, args.handoff);
   if (args.init) {
     initialize(workspace, handoff, settingsPath);
@@ -175,6 +208,7 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
       const command = commandFor(provider, cli(args, provider));
       checkSubscription(provider, command, workspace);
       if (provider === 'claude') checkClaudeMode(claudeMode, command, workspace);
+      else checkCodexMode(codexMode, command, workspace);
       console.log(provider + ': subscription login verified');
     }
     return 0;
@@ -190,7 +224,9 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
   let verification: Verification | null = null;
   let verifyRoot = workspace;
   if (args.verifyRoot !== null) {
-    if (args.verifyManifest === null) throw new RunnerError('--verify-root requires --verify-manifest.');
+    if (args.verifyManifest === null && args.brokerPolicy === null) {
+      throw new RunnerError('--verify-root requires --verify-manifest or --broker-policy.');
+    }
     verifyRoot = realpathSync.native(resolve(args.verifyRoot));
     if (![workspace, ...writeDirs].some((path) => samePath(path, verifyRoot))) {
       throw new RunnerError('--verify-root must be the workspace or one of the --write-dir directories.');
@@ -204,6 +240,19 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
     }
     verification = { manifest, manifestPath: args.verifyManifest, roots, root: verifyRoot };
   }
+  const broker: BrokerSetup | null = prepareBroker({
+    policy: args.brokerPolicy, logDir: args.brokerLogDir, codexMode, workspace, writeDirs,
+    verifyRoot: args.verifyRoot === null ? null : verifyRoot, create: !args.dryRun && !args.checkEvidence,
+  });
+  const codexNetwork = args.codexNetwork;
+  const options = (provider: Provider, runId: string) => ({
+    codexNetwork,
+    codexExtra: provider === 'codex' && broker !== null
+      ? brokerOverrides(broker, runId, workspace, writeDirs, verification?.manifest ?? null)
+      : [],
+  });
+  // Values Codex cannot receive (a quote in a path) stop the run here, before any state changes.
+  if (broker !== null) options('codex', 'validation');
   if (args.checkEvidence) {
     if (verification === null) throw new RunnerError('--check-evidence requires --verify-manifest.');
     return checkEvidence(workspace, task, directory, verification);
@@ -217,7 +266,8 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
     for (const provider of providers) {
       const command = commandFor(provider, cli(args, provider));
       if (provider === 'claude') checkClaudeMode(claudeMode, command, workspace);
-      console.log(jsonList(invocation(provider, command, writeDirs, claudeMode)));
+      else checkCodexMode(codexMode, command, workspace);
+      console.log(jsonList(invocation(provider, command, writeDirs, claudeMode, codexMode, options(provider, 'dry-run'))));
     }
     return 0;
   }
@@ -228,7 +278,8 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
     throw new RunnerError('Shared handoff and logs must be Git-ignored; run --init first.');
   }
   return withRunnerLock(directory, async () => {
-    const runDir = join(directory, randomUUID().replaceAll('-', ''));
+    const runId = randomUUID().replaceAll('-', '');
+    const runDir = join(directory, runId);
     mkdirSync(runDir, { mode: 0o700 });
     const attempts: Attempt[] = [];
     for (const provider of providers) {
@@ -249,13 +300,17 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
         command = commandFor(provider, cli(args, provider));
         checkSubscription(provider, command, workspace);
         if (provider === 'claude') checkClaudeMode(claudeMode, command, workspace);
+      else checkCodexMode(codexMode, command, workspace);
       } catch (error) {
         checkpoint(handoff, runDir, task, provider, 'authentication_or_configuration_failed', attempts);
         throw error;
       }
       if (signal.aborted) throw new InterruptedError('Interrupted before ' + provider + ' started.');
       taskState(task, 'in_progress', provider);
-      attempts.push({ provider, status: 'started', started_utc: now() });
+      attempts.push({ provider, status: 'started', started_utc: now(),
+        ...(provider === 'codex' ? { codex_network: codexNetwork, broker: broker !== null,
+          codex_config_overrides: configOverrides(invocation(provider, command, writeDirs, claudeMode, codexMode,
+            options(provider, runId))) } : {}) });
       checkpoint(handoff, runDir, task, provider, 'started', attempts);
       console.log(provider + ': started; logs: ' + runDir);
       const text = prompt(task, handoff, runDir);
@@ -270,8 +325,14 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
       let outcome: string;
       let reason: string | null;
       try {
-        [outcome, reason] = await execute(invocation(provider, command, writeDirs, claudeMode), text, workspace, runDir,
-          provider, args.timeout, { watch, grace: args.quotaGrace, poll: args.usagePoll, signal });
+        try {
+          [outcome, reason] = await execute(invocation(provider, command, writeDirs, claudeMode, codexMode,
+            options(provider, runId)), text, workspace, runDir, provider, args.timeout,
+          { watch, grace: args.quotaGrace, poll: args.usagePoll, signal,
+            env: providerEnvironment(provider, codexNetwork, runDir) });
+        } finally {
+          if (provider === 'codex' && broker !== null) copyBrokerLog(broker, runId, runDir);
+        }
       } catch (error) {
         const interrupted = error instanceof InterruptedError;
         outcome = interrupted ? 'interrupted' : 'process_failed_or_timed_out';

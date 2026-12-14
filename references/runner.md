@@ -43,10 +43,10 @@ Options:
 - `--claude-cli` / `--codex-cli`: select an installed executable when PATH points to another version.
   Windows npm `.cmd` shims use the companion PowerShell script without shell command interpolation; a `.js`,
   `.mjs` or `.cjs` entry point runs with the same Node.js as the runner.
-  These paths and `claude_mode` may also live in private `docs/agent-runner.local.json`; explicit flags win.
+  These paths, `claude_mode` and `codex_mode` may also live in private `docs/agent-runner.local.json`; explicit flags win.
   Use `--settings` for another workspace-relative JSON location. Keep this customer configuration out of the
   distributable package. `scripts/run_task.ps1` is a Windows convenience launcher with task, start,
-  write-dir, timeout, Claude-mode, verify-manifest, verify-root and check-evidence flags; it checks the Node
+  write-dir, timeout, Claude-mode, Codex-mode, verify-manifest, verify-root and check-evidence flags; it checks the Node
   version and starts `src/run-task.ts`.
 - `--write-dir`: explicitly add a working directory when task files and app code are in different repositories.
 - `--claude-mode`: Claude permission mode, always passed explicitly so a user-level default is never
@@ -54,6 +54,19 @@ Options:
   existing allow rules and are denied unattended). `auto` opts into Claude's automatic permission review.
   `bypassPermissions` is refused. The mode must appear in the installed `claude --help` choices; for example
   newer CLIs replaced `default` with `manual`.
+- `--codex-mode`: `sandbox` (default) or `auto`. Auto adds `--approve-for-me` for Codex automatic approval
+  review only when the installed `codex exec --help` advertises that exact flag; otherwise the run stops
+  before Codex starts. The sandbox stays `workspace-write`. Bypass and full-access modes are refused.
+- `--codex-network`: `closed` (default) or `allowed`. Closed requests a network-closed sandbox with per-run overrides
+  `-c sandbox_workspace_write.network_access=false`, `exclude_tmpdir_env_var=true` and `exclude_slash_tmp=true`,
+  whatever the user's Codex configuration allows; that file is never changed. Because the sandbox then cannot
+  write the system temp directories, the Codex process gets `TEMP`, `TMP` and `TMPDIR` pointing to `tmp/` in its
+  Git-ignored run directory. `allowed` keeps the user's configuration and environment. Each Codex attempt in the
+  run record states `codex_network`, the exact `-c` values passed (`codex_config_overrides`, without the broker
+  registration) and whether the broker was registered. A shell-side connection test under these overrides is
+  still to be recorded in a real run. Package installs belong in the
+  capability broker, which runs outside the sandbox.
+- `--broker-policy` / `--broker-log-dir`: register the capability broker for Codex runs (section below).
 - `--quota-threshold`: used fraction of any usage window (0 to 1) at which work moves to the other provider.
   Default `0.85`, or the `AGENT_RUNNER_QUOTA_THRESHOLD` environment variable. `1` switches only at a spent
   window.
@@ -62,7 +75,8 @@ Options:
 - `--timeout`: seconds per provider (default 3600). A timeout stops the process tree and records a blocker;
   it does not switch providers. Inspect previously detached work before retrying.
 
-Codex runs with `--sandbox workspace-write` and existing approval rules. No bypass, full-access, trust or
+Codex sandbox mode uses `--sandbox workspace-write`; auto uses `--approve-for-me`, which selects that
+sandbox itself. The installed CLI refuses combining those flags. No bypass, full-access, trust or
 model-selection flags are added. The runner explicitly selects OpenAI and ChatGPT login for Codex.
 
 Before each attempt the runner writes `started` and updates the common document. It stores stdout/stderr
@@ -90,7 +104,8 @@ usage for the 5-hour and 7-day windows:
 Before a run, a provider with a window at or above the threshold is not started, and when the weekly usage of
 both providers is known the one with more weekly headroom goes first (`--start` breaks ties and applies when
 usage is unknown). During a run the runner checks usage every `--usage-poll` seconds. At the threshold it
-writes `quota-threshold.txt` in the run directory and records the reason. The prompt tells the agent to check
+writes `quota-threshold.txt` in the run directory and records the reason. The marker is removed before
+each provider attempt starts, so a previous provider's stop request cannot stop the next provider. The prompt tells the agent to check
 for that file after each step and, when it exists, to update the task handoff, set `waiting_for_quota` and end
 the session. Usage first seen after the run ended is only recorded; it does not relabel the run's outcome.
 After `--quota-grace` seconds the runner stops the process tree. Then the task is set to
@@ -167,6 +182,70 @@ Verification gate. A successful CLI exit and a task set to `review` do not show 
   owner approval.
 
 Without `--verify-manifest` the runner behaves as before and a `review` status is unverified.
+
+Capability broker. A sandboxed Codex agent cannot commit, use the package store or reach the network. With
+`--broker-policy PATH --broker-log-dir DIR` the runner registers a local MCP server (`src/broker.ts`, stdio
+only, no network listener) that offers three narrow tools under an owner-written policy. Design and threat
+model: [docs/plans/mcp-capability-broker.md](../docs/plans/mcp-capability-broker.md).
+
+```json
+{
+  "schema": "agent-handoff/broker-policy",
+  "version": 1,
+  "repositories": ["/path/to/app-repository"],
+  "branch_pattern": "task/[0-9]{3}-[a-z0-9-]+",
+  "base_ref": "main",
+  "protected_paths": [".husky/", ".githooks/"],
+  "git_config": {"core.hooksPath": ".githooks"},
+  "git_dir_hooks": {},
+  "environment": [],
+  "author": {"name": "Owner", "email": "owner@example.invalid"},
+  "tools": {
+    "commit_task_branch": {"timeout_seconds": 120},
+    "add_dependency": {"registry": "https://registry.npmjs.org/", "timeout_seconds": 300},
+    "run_trusted_checks": {"timeout_seconds": 1800}
+  }
+}
+```
+
+- Codex only. The broker needs `--codex-mode auto`: `codex exec` cancels every MCP tool call without
+  `--approve-for-me`, so the run stops before any model starts otherwise. The automatic reviewer still decides
+  each call. Claude runs get no broker.
+- Registration uses `-c mcp_servers.broker.*` overrides only (TOML literal strings, so values survive the
+  Windows PowerShell shim); no `--trust`, no `codex mcp add`, no user configuration change.
+- The policy, like the manifest, must be outside the workspace, its repository and every `--write-dir`; its
+  digest is pinned in the server's argv and every call refuses with `POLICY_CHANGED` once the file changes.
+  The log directory must be outside them too.
+- The broker works in the `--verify-root` repository (the workspace by default; required with `--write-dir`).
+  That repository must be on the policy list and on a branch matching `branch_pattern` (not `base_ref`). The
+  runner pins that branch and the `base_ref` commit before the model starts.
+- A tool is enabled only when it is listed under `tools`. Arguments are validated against closed schemas;
+  refusals return `{"refused": true, "code": ..., "reason": ...}` with stable codes.
+- `commit_task_branch(paths, message)`: listed files only, on the pinned task branch, with hooks; never push,
+  amend, reset or `--no-verify`. Refuses links and junctions, `..`, absolute, drive, UNC and `.git` paths,
+  ignored and protected paths, staged changes outside the list, an operation in progress, protected paths that
+  differ from the base commit, repository-local Git config outside a safe set unless `git_config` names the
+  exact value, and active hooks in the Git directory unless `git_dir_hooks` lists their sha256. The author is
+  the policy `author` or the owner's global Git identity.
+- `add_dependency(name, exact_version, dev?)`: pnpm, npm or Yarn, from `packageManager` and the lockfile
+  (anything ambiguous is refused). Exact versions only, the policy registry, install scripts always disabled
+  (packages that need build scripts are out of scope). Package-manager config files and install fields of
+  `package.json` (including `devEngines`) must equal the base ref. Every dependency spec, `overrides`,
+  `resolutions` and `pnpm.overrides` value must be an exact version, so `peerDependencies` ranges (`^18`),
+  `catalog:`, `workspace:`, Git, file, link and URL specs are refused. Every lockfile entry must resolve under the
+  policy `registry` or a `lockfile_registries` URL (prefix ending at `/`) with an integrity hash; Yarn classic's
+  `registry.yarnpkg.com` mirror counts when the registry is `https://registry.npmjs.org/`. Links at the install
+  folders and directly in `node_modules` are refused. A failure restores `package.json` and the lockfile byte for
+  byte (not `node_modules`). Returns both diffs and lists unrelated lockfile changes without refusing them.
+  `commands` in the policy can name each manager's argv prefix; otherwise the name is found on `PATH`.
+- `run_trusted_checks()`: opt-in; runs the `--verify-manifest` checks once and reports outcomes. Advisory: the
+  runner's gate still runs after a review request. The checks run outside the sandbox with the same exposure
+  as the gate.
+- Every call, including refusals and malformed calls, appends one record to `calls.jsonl` in
+  `DIR/<run id>/` (commit messages only as hash and length); child output is stored beside it. The directory
+  is copied to `<run>/broker/` when the Codex attempt ends. The model gets at most 8 KiB per result.
+- Repeating a `request_id` with the same arguments returns the first successful result without repeating the
+  side effect (kept in memory for the session); other arguments are refused. Calls run one at a time.
 
 Verify without model calls:
 
