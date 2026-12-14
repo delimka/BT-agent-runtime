@@ -1,11 +1,11 @@
 // commit_task_branch: commit listed files on the task branch, with hooks, without push or history rewrite.
 // Docs: docs/plans/mcp-capability-broker.md, section 3.1.
 
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import {
-  type Context, Refusal, checkBranch, checkGitConfig, checkHooks, checkNoOperation, checkRepository,
-  checkUnchangedFromBase, git, gitPath, isProtected, literal, quote,
+  type Context, Refusal, checkBranch, checkHookSafety, checkNoOperation, checkRepository, git, gitPath, isProtected,
+  literal, quote,
 } from './git.ts';
 import { checkPathLinks, checkPathSyntax } from './paths.ts';
 import { runChild, tailOf } from './process.ts';
@@ -77,6 +77,17 @@ function checkStaged(context: Context, paths: string[]): void {
   }
 }
 
+/** Lock files Git leaves beside the index when it is stopped: index.lock and next-index-<pid>.lock. */
+function indexLocks(indexPath: string): Set<string> {
+  const name = basename(indexPath);
+  try {
+    return new Set(readdirSync(dirname(indexPath)).filter((entry) => entry === name + '.lock' ||
+      /^next-index-\d+\.lock$/.test(entry)));
+  } catch {
+    return new Set();
+  }
+}
+
 const revParse = (context: Context, ref: string) => {
   const result = git(context, ['rev-parse', '--verify', '-q', ref]);
   return result.status === 0 ? result.stdout.trim() : null;
@@ -90,14 +101,14 @@ export async function commitTaskBranch(context: Context, args: CommitArguments, 
   checkNoOperation(context);
   const paths = checkPaths(context, args.paths);
   checkStaged(context, paths);
-  checkUnchangedFromBase(context, context.policy.protectedPaths, 'PROTECTED_PATH_CHANGED');
-  checkGitConfig(context);
-  checkHooks(context);
+  checkHookSafety(context);
   const identity = author(context);
   const before = revParse(context, 'HEAD');
   if (before === null) throw new Refusal('GIT_FAILED', 'The task branch has no commit to build on.');
   const indexPath = gitPath(context, 'index');
   const savedIndex = existsSync(indexPath) ? readFileSync(indexPath) : null;
+  // A lock that exists now belongs to someone else and is never removed; Git refuses to work while it stays.
+  const locksBefore = indexLocks(indexPath);
   const restoreIndex = () => {
     if (savedIndex === null) rmSync(indexPath, { force: true });
     else writeFileSync(indexPath, savedIndex);
@@ -112,9 +123,11 @@ export async function commitTaskBranch(context: Context, args: CommitArguments, 
     restoreIndex();
     throw new Refusal('NOTHING_TO_COMMIT', 'The listed paths have no changes to commit.');
   }
-  // Narrow the race between the checks above and Git reading the files.
+  // Narrow the race between the checks above and Git reading the files and running the hooks. A process the agent
+  // left running can still change them after this point; see the design note, section 2.1.
   try {
     for (const path of paths) checkPathLinks(context.repository, path);
+    checkHookSafety(context);
   } catch (error) {
     restoreIndex();
     throw error;
@@ -124,6 +137,10 @@ export async function commitTaskBranch(context: Context, args: CommitArguments, 
     '-c', 'user.email=' + identity.email, 'commit', '-F', '-', '--', ...specs],
   { cwd: context.repository, env: context.env, timeoutSeconds, outputFile: output, input: args.message });
   if (result.timedOut || result.exitCode !== 0) {
+    // runChild stopped the whole process tree, so a lock created during this call has no owner left.
+    for (const lock of indexLocks(indexPath)) {
+      if (!locksBefore.has(lock)) rmSync(join(dirname(indexPath), lock), { force: true });
+    }
     const after = revParse(context, 'HEAD');
     if (after === before) restoreIndex();
     const tail = tailOf(output, OUTPUT_TAIL_BYTES);

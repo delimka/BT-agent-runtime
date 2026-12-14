@@ -170,7 +170,8 @@ export function checkGitConfig(context: Context): void {
 const bare = (path: string) => path.replace(/\/$/, '');
 
 export function isProtected(context: Context, path: string): boolean {
-  const lower = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
+  // Windows and macOS file systems ignore case by default; the base-ref comparison still catches any change.
+  const lower = (value: string) => (['win32', 'darwin'].includes(process.platform) ? value.toLowerCase() : value);
   return context.policy.protectedPaths.some((entry) => {
     const root = lower(bare(entry));
     const candidate = lower(path);
@@ -242,13 +243,9 @@ export function checkHooks(context: Context): void {
   }
 }
 
-/** Every repository check the mutating tools share, in the documented order. */
-export function checkRepositoryState(context: Context): string {
-  checkRepository(context);
-  const branch = checkBranch(context);
-  checkNoOperation(context);
+/** What decides which code Git runs: protected paths (hooks among them), local config and the hooks directory. */
+export function checkHookSafety(context: Context): void {
+  checkUnchangedFromBase(context, context.policy.protectedPaths, 'PROTECTED_PATH_CHANGED');
   checkGitConfig(context);
   checkHooks(context);
-  checkUnchangedFromBase(context, context.policy.protectedPaths, 'PROTECTED_PATH_CHANGED');
-  return branch;
 }

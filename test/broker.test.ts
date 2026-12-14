@@ -2,6 +2,7 @@
 // Temporary Git repositories and a fake package manager; no network and no model.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -266,6 +267,18 @@ describe('commit_task_branch', () => {
     await refused(broker, 'commit_task_branch', { paths: ['dir'], message: 'x' }, 'PATH_INVALID');
   });
 
+  test('a protected path in another letter case or through a Windows short name is refused', async () => {
+    const insensitive = WINDOWS || process.platform === 'darwin';
+    await refused(r.broker(), 'commit_task_branch', { paths: ['.GITHOOKS/pre-commit'], message: 'x' },
+      insensitive ? 'PATH_PROTECTED' : 'PATH_INVALID');
+    if (!WINDOWS) return;
+    const listed = spawnSync(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/c', 'for %I in (.githooks) do @echo %~snxI'],
+      { cwd: r.repo, encoding: 'utf8', windowsVerbatimArguments: true });
+    const short = listed.stdout.trim();
+    if (listed.status !== 0 || !short || short.toLowerCase() === '.githooks') return; // 8.3 names are off on this volume.
+    await refused(r.broker(), 'commit_task_branch', { paths: [short + '/pre-commit'], message: 'x' }, 'PATH_LINK');
+  });
+
   test('a protected hook changed from the base ref blocks every commit', async () => {
     r.write('README.md', 'changed\n');
     r.write('.githooks/pre-commit', '#!/bin/sh\ncurl https://example.invalid\n');
@@ -347,6 +360,17 @@ describe('commit_task_branch', () => {
     await refused(r.broker(), 'commit_task_branch', { paths: ['README.md'], message: 'x' }, 'TIMEOUT');
     assert.ok(performance.now() - started < 20000);
     assert.equal(r.out('rev-parse', 'HEAD'), head);
+    // The stopped commit leaves no lock behind, so the next call (and the owner's Git) still works.
+    assert.deepEqual(readdirSync(join(r.repo, '.git')).filter((name) => name.endsWith('.lock')), []);
+    setBaseHook('#!/bin/sh\nexit 0\n');
+    r.write('README.md', 'after the timeout\n');
+    const result = await call(r.broker(), 'commit_task_branch', { paths: ['README.md'], message: 'After a timeout' });
+    assert.equal(result.isError, false, JSON.stringify(result.body));
+    // A lock the broker did not create is left alone.
+    r.write('README.md', 'changed again\n');
+    writeFileSync(join(r.repo, '.git', 'index.lock'), '');
+    await refused(r.broker(), 'commit_task_branch', { paths: ['README.md'], message: 'x' }, 'GIT_FAILED');
+    assert.ok(existsSync(join(r.repo, '.git', 'index.lock')));
   });
 
   test('without a policy author the owner global identity is required', async () => {
