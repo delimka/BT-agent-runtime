@@ -10,8 +10,6 @@ param(
     [string]$VerifyManifest,
     [string]$VerifyRoot,
     [ValidateSet('closed', 'allowed')][string]$CodexNetwork,
-    [string]$BrokerPolicy,
-    [string]$BrokerLogDir,
     [switch]$DryRun,
     [switch]$CheckEvidence
 )
@@ -34,8 +32,6 @@ if ($QuotaThreshold -gt 0) {
 if ($VerifyManifest) { $runnerArguments += @('--verify-manifest', $VerifyManifest) }
 if ($VerifyRoot) { $runnerArguments += @('--verify-root', $VerifyRoot) }
 if ($CodexNetwork) { $runnerArguments += @('--codex-network', $CodexNetwork) }
-if ($BrokerPolicy) { $runnerArguments += @('--broker-policy', $BrokerPolicy) }
-if ($BrokerLogDir) { $runnerArguments += @('--broker-log-dir', $BrokerLogDir) }
 if ($DryRun) { $runnerArguments += '--dry-run' }
 if ($CheckEvidence) { $runnerArguments += '--check-evidence' }
 & $node.Source @runnerArguments

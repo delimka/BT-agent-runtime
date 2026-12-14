@@ -1,4 +1,4 @@
-// Package layers: runner -> broker -> verification -> common. Imports never point back up.
+// Package layers: runner -> verification -> common. Imports never point back up.
 
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -7,9 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const SOURCE = fileURLToPath(new URL('../src/', import.meta.url));
-const FORBIDDEN: Record<string, string[]> = {
-  common: ['verification', 'broker', 'runner'], verification: ['broker', 'runner'], broker: ['runner'],
-};
+const FORBIDDEN: Record<string, string[]> = { common: ['verification', 'runner'], verification: ['runner'] };
 
 test('lower layers do not import higher ones', () => {
   for (const [layer, forbidden] of Object.entries(FORBIDDEN)) {
