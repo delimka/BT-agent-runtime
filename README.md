@@ -14,9 +14,12 @@ TypeScript sources directly, with no build step, runtime dependencies or direct 
 - Writes state atomically, locks the handoff directory and manages its own child processes.
 - With `--verify-manifest`, runs owner-defined checks when an agent requests `review` and keeps the
   review only if they pass on the exact workspace they examined (see the runner guide).
+- Runs Codex with the sandbox network closed by default (`--codex-network allowed` opts out for one run).
+- With `--broker-policy`, gives a sandboxed Codex agent a local MCP server for three owner-approved
+  operations: commit the task branch, add an exact dependency, run the trusted checks.
 
 The runtime does not attach to an existing editor chat. A real automatic switch on an exhausted
-subscription is still unverified. The current suite contains 103 fake-CLI, fake-check and layer tests; those do not
+subscription is still unverified. The current suite contains 170 fake-CLI, fake-check, broker and layer tests; those do not
 establish real-provider behavior. Usage event formats can change between CLI versions.
 
 ## Use it

@@ -1,6 +1,7 @@
 # MCP capability broker (design note)
 
-Status: draft for review. No code yet. First slice of [phase 5, "Local MCP interface"](runtime-phases.md#5-local-mcp-interface).
+Status: approved and implemented on `task/012-mcp-capability-broker` (section 8 records the decisions and
+where the code differs from this draft). Real run pending. First slice of [phase 5, "Local MCP interface"](runtime-phases.md#5-local-mcp-interface).
 
 ## 1. Problem and scope
 
@@ -382,3 +383,47 @@ All tests run with Node's test runner, fake CLIs and temporary Git repositories;
 7. **Package managers.** pnpm only in this slice (the studio's apps), with npm later for other users?
 8. **Default branch as base ref.** Comparisons for hooks and package-manager config use the policy's base ref
    (default `main`). Is that the right trust anchor, given that only reviewed merges reach it?
+
+## 8. Decisions and implementation (2026-12-14)
+
+Owner and CTO decisions on section 7: (1) no trust, no `--trust`; (2) Codex only; (3) primary log outside
+the workspace in an owner directory, copied into the run directory when the attempt ends, no hash chain;
+(4) refuse repository-local config and hooks that differ from the owner's expectation, never override;
+(5) no extra sandbox for checks in this slice; (6) report unrelated lockfile changes; (7) pnpm, npm and Yarn;
+(8) base ref is the policy default branch. The replay ledger lives in server memory; the log is evidence only.
+
+Scope addition (Founder): runner Codex runs are network-closed by default through per-run overrides
+(`sandbox_workspace_write.network_access=false`, `exclude_tmpdir_env_var=true`, `exclude_slash_tmp=true`);
+`--codex-network allowed` opts out for one run, and the run record states which was used. Because the temp
+directories are then read-only to the sandbox, the Codex process gets `TEMP`/`TMP`/`TMPDIR` in its Git-ignored
+run directory; the broker (outside the sandbox) gets the runner's own values through
+`mcp_servers.broker.env.*`.
+
+Where the implementation differs from the draft above:
+
+- The runner refuses to start when the broker is enabled without `--codex-mode auto` (4.3 item 2).
+- `-c` values are TOML literal strings (`'...'`). Windows PowerShell 5.1 strips double quotes when an npm
+  `.ps1` shim forwards arguments; single quotes survive (tested through a shim). Values containing `'` are
+  refused.
+- The runner pins the base ref as a commit id at start, so moving the branch ref during the run changes
+  nothing. The broker works in the `--verify-root` repository (workspace by default).
+- Section 2.1 "log tampering": no hash chain; see decision 3.
+- Repository-local Git config: keys outside a fixed safe set (format, line endings, remotes, branch tracking)
+  must equal `git_config` in the policy, and every expected key must be present. Hooks: a hooks directory in
+  the work tree must be a protected path; active hooks in the Git directory must be listed with their sha256
+  in `git_dir_hooks`; a hooks directory elsewhere must not be agent-writable. Protected paths may not contain
+  untracked or ignored files, so generated hook folders (husky's `.husky/_`) are refused.
+- A failed or timed-out commit restores the index file byte for byte.
+- Only successful results enter the replay ledger; a refused call can be retried with the same id.
+- Unknown tools and malformed `tools/call` params are JSON-RPC errors (-32602); unknown methods -32601.
+- `add_dependency` also compares `package.json` install fields (`packageManager`, `pnpm`, `overrides`,
+  `resolutions`, `workspaces`, lifecycle scripts and similar) and `.pnpmfile.cjs`, `.yarnrc*`, `.yarn/plugins`,
+  `.yarn/releases` with the base ref. `other_packages_changed` is a heuristic: entries removed, or packages
+  already present that moved to another version.
+- Child processes write to their output file in write mode: Git hooks run by MSYS `sh` on Windows lost all
+  output when the handle was opened for append.
+
+Still open for the real run: Codex's handling of `-c ... env.*` and the environment it gives MCP servers;
+whether per-tool `approval_mode` makes approval deterministic; tool-call timeouts; Claude items 4-7. Found
+during implementation (pre-existing): the runner passes a bare `-` to `codex exec`, which Windows PowerShell
+`-File` refuses, so a Codex npm shim cannot start from the runner; use the real executable until fixed.
