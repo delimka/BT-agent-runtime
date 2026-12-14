@@ -56,8 +56,10 @@ can all carry injected instructions. Every tool argument is untrusted data.
 | Branch spoofing (detached HEAD, `main`, a branch named like the task branch in another repository) | HEAD must be a symbolic ref `refs/heads/<name>`, `<name>` must match the policy pattern and equal the expected branch the runner passed. The repository root must be on the policy's allow list (compared by real path). |
 | Hook skipping | The broker never passes `--no-verify`, `-n` or `--no-post-rewrite`, and never sets `core.hooksPath` to an empty directory. |
 | Hooks as a sandbox escape | Hooks are code in the agent-writable tree that would now run outside the sandbox. Policy lists protected paths (for example `.husky/`, `.githooks/`); the commit tool refuses to stage them, and refuses to run if a protected path differs from the policy's base ref (default branch). Repository-local Git config that names hook paths, filters, `fsmonitor` or `sshCommand` and differs from the owner's expectation is refused (see open question 4). |
-| Lockfile tampering | `add_dependency` returns the full lockfile and manifest diff; the agent cannot pass a lockfile. The commit tool treats the lockfile as an ordinary path, so the reviewer sees every change. |
-| Install scripts | Package-manager commands run with scripts disabled except for packages the project already allowed **on the base ref**, not in the working tree (the agent could edit the allow list). Package-manager config files (`.npmrc`, `pnpm-workspace.yaml`, the `pnpm` field) that differ from the base ref cause a refusal. |
+| Lockfile tampering | Before the package manager runs, every dependency spec in `package.json` (all dependency fields, `overrides`, `resolutions`, `pnpm.overrides`) must be an exact registry version, and every lockfile entry must resolve under the policy registry with an integrity hash (no URL elsewhere, Git, file, link, directory or workspace source). The lockfile is checked again after `add` and before the confirming install. These checks read content, independent of the base ref. `add_dependency` returns the manifest and lockfile diffs against the working tree before the call (not HEAD); the commit tool treats the lockfile as an ordinary path, so the reviewer sees every change. |
+| Install scripts | Package-manager commands always run with scripts disabled (`--ignore-scripts`, Yarn `skip-build`), with no allow-list exception: root lifecycle scripts would run agent-written files. Packages that need build scripts are out of scope for this slice. Package-manager config files (`.npmrc`, `pnpm-workspace.yaml`, the `pnpm` field) that differ from the base ref cause a refusal. |
+| Install folders as a write redirect | `node_modules`, `node_modules/.pnpm`, `.bin`, `.pnpm-store`, `.yarn` and its cache, `.pnp.*`, the manifest, lockfiles and package-manager config must not be links; every link directly in `node_modules` (pnpm makes them) must stay inside `node_modules`. Deeper links inside `node_modules` are not inspected (residual). |
+| Files swapped between the check and their use (residual) | Hook files, protected paths, Git config and the hooks directory are checked again immediately before `git commit` starts, and `add_dependency` refuses links again before it writes `package.json` or the lockfile back. A process the agent left running in the sandbox can still change a file after that last check and before Git or the package manager reads it. Accepted, consistent with decision 5 (checks and hooks already run agent-written code outside the sandbox); closing it needs hooks run from a broker-owned copy, which decision 4 excludes. Whether sandbox processes outlive their shell command is to be checked in the real run. |
 | Registry substitution | The registry is set from policy on the command line; a project `.npmrc` that differs from the base ref is refused (row above). |
 | Manifest tampering | `run_trusted_checks` loads the manifest with the existing `loadTrusted`, which refuses a manifest inside the workspace, its repository or any `--write-dir`. The runner pins its digest; a changed file fails closed. |
 | The agent writes the policy file | Same rule as the manifest: the policy must lie outside every agent-writable root, and its digest is pinned in the server argv. |
@@ -146,9 +148,9 @@ Validation: the project's package manager is read from the `packageManager` fiel
 slice supports pnpm only and refuses others (`PACKAGE_MANAGER_UNSUPPORTED`). Package-manager config must
 match the base ref (section 2.1). The registry comes from policy.
 
-Action: `pnpm add --save-exact [--save-dev] <name>@<version>` with `--ignore-scripts` unless the package is
-already in the base ref's build allow list, the policy registry and the user's normal store (so the shared
-store works). Then `pnpm install --frozen-lockfile --ignore-scripts` confirms the lockfile is consistent.
+Action: `pnpm add --save-exact [--save-dev] --ignore-scripts <name>@<version>` (npm and Yarn equivalents) with
+the policy registry and the user's normal store (so the shared store works). Scripts never run (CTO decision
+after QA, 2026-12-14); packages that need build scripts are out of scope. Then `pnpm install --frozen-lockfile --ignore-scripts` confirms the lockfile is consistent.
 The broker does not commit; the agent commits through `commit_task_branch`.
 
 Refuses: invalid name or version, unsupported manager, changed package-manager config, resolution failure,
@@ -396,8 +398,8 @@ Scope addition (Founder): runner Codex runs are network-closed by default throug
 (`sandbox_workspace_write.network_access=false`, `exclude_tmpdir_env_var=true`, `exclude_slash_tmp=true`);
 `--codex-network allowed` opts out for one run, and the run record states which was used. Because the temp
 directories are then read-only to the sandbox, the Codex process gets `TEMP`/`TMP`/`TMPDIR` in its Git-ignored
-run directory; the broker (outside the sandbox) gets the runner's own values through
-`mcp_servers.broker.env.*`.
+run directory. The broker does not rely on Codex passing an environment: at start it points `TEMP`/`TMP`/`TMPDIR`
+for itself and every child (Git, hooks, package manager, checks) at `tmp/` in its own log directory.
 
 Where the implementation differs from the draft above:
 
@@ -413,7 +415,12 @@ Where the implementation differs from the draft above:
   the work tree must be a protected path; active hooks in the Git directory must be listed with their sha256
   in `git_dir_hooks`; a hooks directory elsewhere must not be agent-writable. Protected paths may not contain
   untracked or ignored files, so generated hook folders (husky's `.husky/_`) are refused.
-- A failed or timed-out commit restores the index file byte for byte.
+- A failed or timed-out commit restores the index file byte for byte, after removing `index.lock` and
+  `next-index-*.lock` files that did not exist before the call (the process tree is already stopped).
+- The runner validates the broker registration values before the task status changes; a path with `'` stops
+  the run with a usage error. The broker log is copied into a fresh `broker/` folder only when the run
+  directory is not a link and the folder does not exist yet.
+- Tool results name the full result as `broker log <call>/result.json`, not an owner path.
 - Only successful results enter the replay ledger; a refused call can be retried with the same id.
 - Unknown tools and malformed `tools/call` params are JSON-RPC errors (-32602); unknown methods -32601.
 - `add_dependency` also compares `package.json` install fields (`packageManager`, `pnpm`, `overrides`,
@@ -424,6 +431,6 @@ Where the implementation differs from the draft above:
   output when the handle was opened for append.
 
 Still open for the real run: Codex's handling of `-c ... env.*` and the environment it gives MCP servers;
-whether per-tool `approval_mode` makes approval deterministic; tool-call timeouts; Claude items 4-7. Found
-during implementation (pre-existing): the runner passes a bare `-` to `codex exec`, which Windows PowerShell
-`-File` refuses, so a Codex npm shim cannot start from the runner; use the real executable until fixed.
+whether per-tool `approval_mode` makes approval deterministic; tool-call timeouts; Claude items 4-7. Fixed
+after QA: the runner no longer passes a bare `-` to `codex exec` (Windows PowerShell `-File` refused it through
+the npm shim); Codex reads the prompt from stdin when no prompt argument is given.

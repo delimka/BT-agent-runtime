@@ -81,10 +81,10 @@ export function validateArguments(tool: ToolName, value: unknown): Record<string
   if (!isRecord(args)) throw new Refusal('INVALID_ARGUMENTS', 'Arguments must be an object.');
   const fields = TOOLS[tool].fields;
   for (const key of Object.keys(args)) {
-    if (!(key in fields)) throw new Refusal('INVALID_ARGUMENTS', 'Unknown argument ' + quote(key) + '.');
+    if (!Object.hasOwn(fields, key)) throw new Refusal('INVALID_ARGUMENTS', 'Unknown argument ' + quote(key) + '.');
   }
   for (const [key, rule] of Object.entries(fields)) {
-    const item = args[key];
+    const item = Object.hasOwn(args, key) ? args[key] : undefined;
     if (item === undefined) {
       if (rule.required) throw new Refusal('INVALID_ARGUMENTS', 'Missing argument ' + quote(key) + '.');
       continue;
@@ -226,7 +226,7 @@ export class Broker {
       mkdirSync(callDir, { recursive: true });
       const result = await this.dispatch(tool, args, callDir);
       writeFileSync(join(callDir, 'result.json'), JSON.stringify(result, null, 2));
-      const output = { content: [{ type: 'text' as const, text: capOutput({ ...result, full_result: join(callDir, 'result.json') }) }],
+      const output = { content: [{ type: 'text' as const, text: capOutput({ ...result, full_result: 'broker log ' + callId + '/result.json' }) }],
         isError: false };
       if (requestId !== undefined) this.ledger.set(requestId, { digest, result: output });
       finish('OK', { result: tool === 'commit_task_branch' ? result : undefined });

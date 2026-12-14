@@ -3,12 +3,15 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { SCHEMA as POLICY_SCHEMA } from '../src/broker/policy.ts';
 import { codexOverrides, ENTRY, tomlLiteral } from '../src/broker/registration.ts';
+import { type BrokerSetup, copyBrokerLog } from '../src/runner/broker.ts';
 import { CODEX_CLOSED_NETWORK } from '../src/runner/providers.ts';
 import { RunnerWorkspace } from './runner-helpers.ts';
 
@@ -77,6 +80,8 @@ describe('network-closed Codex runs', () => {
     const attempt = w.attempts().at(-1)!;
     assert.equal(attempt['codex_network'], 'closed');
     assert.equal(attempt['broker'], false);
+    assert.deepEqual(attempt['codex_config_overrides'], ['model_provider="openai"', 'forced_login_method="chatgpt"',
+      ...CODEX_CLOSED_NETWORK.filter((_, index) => index % 2 === 1)]);
   });
 
   test('the owner can allow network for one run, and the record says so', () => {
@@ -87,6 +92,8 @@ describe('network-closed Codex runs', () => {
     const env = JSON.parse(readFileSync(w.path('codex.env.json'), 'utf8'));
     assert.equal(env.TEMP, w.env['TEMP'] ?? null);
     assert.equal(w.attempts().at(-1)!['codex_network'], 'allowed');
+    assert.deepEqual(w.attempts().at(-1)!['codex_config_overrides'], ['model_provider="openai"',
+      'forced_login_method="chatgpt"']);
   });
 
   test('Claude runs keep their environment and get no Codex overrides', () => {
@@ -146,6 +153,53 @@ describe('broker registration', () => {
     assert.ok(!existsSync(join(owner, 'logs', 'x')));
   });
 
+  test('a quote in a broker path stops the run before the task status or any state changes', () => {
+    w.scenario();
+    const quoted = join(owner, "o'brien");
+    mkdirSync(quoted);
+    writeFileSync(join(quoted, 'policy.json'), readFileSync(join(owner, 'policy.json')));
+    const task = readFileSync(w.path('task.md'), 'utf8');
+    for (const extra of [[], ['--dry-run']]) {
+      const argv = [...brokerArgs(...extra), '--broker-policy', join(quoted, 'policy.json')];
+      const result = w.invoke(...argv);
+      assert.equal(result.returncode, 1, result.stderr);
+      assert.match(result.stderr, /cannot be passed to Codex/);
+    }
+    assert.equal(readFileSync(w.path('task.md'), 'utf8'), task);
+    assert.deepEqual(w.calls(), []);
+    assert.ok(!existsSync(w.path('docs', '.agent-runs')) || runDirs().length === 0, 'no run directory');
+  });
+
+  test('the broker log is not copied into a run directory or target that is a link', () => {
+    const setup = { logRoot: join(owner, 'logs') } as BrokerSetup;
+    mkdirSync(join(owner, 'logs', 'run1'), { recursive: true });
+    writeFileSync(join(owner, 'logs', 'run1', 'calls.jsonl'), '{}\n');
+    const elsewhere = join(owner, 'elsewhere');
+    mkdirSync(elsewhere);
+    const runDir = w.path('run1');
+    mkdirSync(runDir);
+    const type = process.platform === 'win32' ? 'junction' : 'dir';
+    symlinkSync(elsewhere, join(runDir, 'broker'), type);
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (message: string) => errors.push(message);
+    try {
+      copyBrokerLog(setup, 'run1', runDir);
+      const linkedRun = w.path('run2');
+      symlinkSync(runDir, linkedRun, type);
+      copyBrokerLog(setup, 'run1', linkedRun);
+      rmSync(join(runDir, 'broker'));
+      copyBrokerLog(setup, 'run1', runDir);
+    } finally {
+      console.error = original;
+    }
+    assert.deepEqual(readdirSync(elsewhere), []);
+    assert.equal(errors.length, 2, errors.join('\n'));
+    assert.match(errors[0]!, /already exists/);
+    assert.match(errors[1]!, /run directory is a link/);
+    assert.equal(readFileSync(join(runDir, 'broker', 'calls.jsonl'), 'utf8'), '{}\n');
+  });
+
   test('a dry run prints the Codex registration through -c overrides only', () => {
     w.scenario();
     const result = w.invoke(...brokerArgs('--dry-run'));
@@ -155,9 +209,9 @@ describe('broker registration', () => {
     assert.ok(!codex.includes('--trust'));
     assert.ok(codex.includes('--approve-for-me'));
     const overrides = codex.filter((arg) => arg.startsWith('mcp_servers.broker.'));
+    // No env entries: the broker sets its own temp directory instead of trusting Codex to pass one.
     assert.deepEqual(overrides.map((arg) => arg.slice(0, arg.indexOf('='))), ['mcp_servers.broker.command',
-      'mcp_servers.broker.args', 'mcp_servers.broker.startup_timeout_sec', 'mcp_servers.broker.tool_timeout_sec',
-      ...['TEMP', 'TMP', 'TMPDIR'].filter((name) => w.env[name]).map((name) => 'mcp_servers.broker.env.' + name)]);
+      'mcp_servers.broker.args', 'mcp_servers.broker.startup_timeout_sec', 'mcp_servers.broker.tool_timeout_sec']);
     assert.ok(overrides.every((arg) => !arg.includes('"')), 'TOML literal strings only');
     assert.match(overrides[1]!, /--policy-digest', 'sha256:[0-9a-f]{64}'/);
     assert.match(overrides[1]!, new RegExp("'--branch', '" + BRANCH + "'"));

@@ -57,12 +57,14 @@ Options:
 - `--codex-mode`: `sandbox` (default) or `auto`. Auto adds `--approve-for-me` for Codex automatic approval
   review only when the installed `codex exec --help` advertises that exact flag; otherwise the run stops
   before Codex starts. The sandbox stays `workspace-write`. Bypass and full-access modes are refused.
-- `--codex-network`: `closed` (default) or `allowed`. Closed passes per-run overrides
+- `--codex-network`: `closed` (default) or `allowed`. Closed requests a network-closed sandbox with per-run overrides
   `-c sandbox_workspace_write.network_access=false`, `exclude_tmpdir_env_var=true` and `exclude_slash_tmp=true`,
   whatever the user's Codex configuration allows; that file is never changed. Because the sandbox then cannot
   write the system temp directories, the Codex process gets `TEMP`, `TMP` and `TMPDIR` pointing to `tmp/` in its
   Git-ignored run directory. `allowed` keeps the user's configuration and environment. Each Codex attempt in the
-  run record states `codex_network` and whether the broker was registered. Package installs belong in the
+  run record states `codex_network`, the exact `-c` values passed (`codex_config_overrides`, without the broker
+  registration) and whether the broker was registered. A shell-side connection test under these overrides is
+  still to be recorded in a real run. Package installs belong in the
   capability broker, which runs outside the sandbox.
 - `--broker-policy` / `--broker-log-dir`: register the capability broker for Codex runs (section below).
 - `--quota-threshold`: used fraction of any usage window (0 to 1) at which work moves to the other provider.

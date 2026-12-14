@@ -14,7 +14,7 @@ TypeScript sources directly, with no build step, runtime dependencies or direct 
 - Writes state atomically, locks the handoff directory and manages its own child processes.
 - With `--verify-manifest`, runs owner-defined checks when an agent requests `review` and keeps the
   review only if they pass on the exact workspace they examined (see the runner guide).
-- Runs Codex with the sandbox network closed by default (`--codex-network allowed` opts out for one run).
+- Asks Codex to close the sandbox network by default (`--codex-network allowed` opts out for one run).
 - With `--broker-policy`, gives a sandboxed Codex agent a local MCP server for three owner-approved
   operations: commit the task branch, add an exact dependency, run the trusted checks.
 

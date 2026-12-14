@@ -2,7 +2,7 @@
 // MCP over stdio. Exit 2 when the start-up arguments are unusable. Docs: docs/plans/mcp-capability-broker.md.
 
 import { mkdirSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { resolveExecutable } from '../common/executables.ts';
 import { insideAnyRoot } from '../common/paths.ts';
 import { untrustedRoots } from '../verification/gate.ts';
@@ -32,6 +32,17 @@ const FLAGS: Record<string, keyof BrokerOptions> = {
 };
 
 export class StartupError extends Error {}
+
+export const TEMP_DIRECTORY = 'tmp';
+const TEMP_VARIABLES = ['TEMP', 'TMP', 'TMPDIR'];
+
+/** `env` with every temp variable pointing at `temp`, whatever the parent passed. */
+export function withTemp(env: NodeJS.ProcessEnv, temp: string): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) if (!TEMP_VARIABLES.includes(name.toUpperCase())) result[name] = value;
+  for (const name of TEMP_VARIABLES) result[name] = temp;
+  return result;
+}
 
 export function parseArguments(argv: string[]): BrokerOptions {
   const options: Partial<BrokerOptions> & { writeDirs: string[] } = { writeDirs: [], manifest: null, manifestDigest: null };
@@ -73,10 +84,14 @@ export function buildContext(options: BrokerOptions, source: NodeJS.ProcessEnv =
   }
   const gitProgram = resolveExecutable('git', logDir);
   if (gitProgram === null) throw new StartupError('git was not found on PATH.');
+  // The inherited temp directory may be the agent's (Codex may not pass the registration's env): children of the
+  // broker use one inside the owner's log directory instead.
+  const temp = join(real(logDir), TEMP_DIRECTORY);
+  mkdirSync(temp, { recursive: true, mode: 0o700 });
   return {
     policy, repository: real(options.repository), workspace, writeDirs, branch: options.branch,
     baseCommit: options.baseCommit, logDir: real(logDir), manifest: options.manifest, manifestDigest: options.manifestDigest,
-    env: cleanEnvironment(policy.environment, source), gitProgram,
+    env: withTemp(cleanEnvironment(policy.environment, source), temp), gitProgram,
   };
 }
 
@@ -89,6 +104,8 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write('broker: ' + (error as Error).message + '\n');
     return 2;
   }
+  // Trusted checks inherit this process's environment.
+  Object.assign(process.env, withTemp({}, context.env['TEMP']!));
   const broker = new Broker(context, context.repository);
   broker.log({ event: 'started', pid: process.pid, policy_digest: context.policy.digest, branch: context.branch,
     base_commit: context.baseCommit, tools: Object.keys(context.policy.tools) });

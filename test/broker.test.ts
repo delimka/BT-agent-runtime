@@ -90,6 +90,10 @@ describe('protocol', () => {
     await refused(broker, 'add_dependency', { name: 'zod', exact_version: '1.0.0', dev: 'yes' }, 'INVALID_ARGUMENTS');
     await refused(broker, 'run_trusted_checks', { checks: ['unit'] }, 'INVALID_ARGUMENTS');
     await refused(broker, 'commit_task_branch', { paths: ['README.md'], message: 'x', request_id: 'a b' }, 'INVALID_ARGUMENTS');
+    // Inherited object names are not declared arguments.
+    for (const raw of ['{"constructor":1}', '{"toString":2}', '{"__proto__":{}}', '{"hasOwnProperty":"x"}']) {
+      await refused(broker, 'run_trusted_checks', JSON.parse(raw), 'INVALID_ARGUMENTS');
+    }
     assert.deepEqual(r.pmCalls(), []);
   });
 
@@ -156,6 +160,15 @@ describe('policy and start-up', () => {
     }
   });
 
+  test('the broker and its children use a temp directory in the log directory, not the inherited one', () => {
+    const hostile = { ...process.env, TEMP: r.repo, TMP: r.repo, TMPDIR: r.repo };
+    const context = buildContext(r.options(), hostile);
+    const temp = join(context.logDir, 'tmp');
+    assert.ok(existsSync(temp));
+    for (const name of ['TEMP', 'TMP', 'TMPDIR']) assert.equal(context.env[name], temp, name);
+    assert.equal(Object.keys(context.env).filter((name) => name.toUpperCase() === 'TEMP').length, 1);
+  });
+
   test('a policy edited during the run refuses every call', async () => {
     const broker = r.broker();
     r.writePolicy({ protected_paths: [] });
@@ -177,6 +190,7 @@ describe('commit_task_branch', () => {
     assert.equal(result.body['commit'], r.out('rev-parse', 'HEAD'));
     assert.equal(result.body['branch'], BRANCH);
     assert.deepEqual(result.body['files'], ['README.md', 'src/new file.txt']);
+    assert.match(String(result.body['full_result']), /^broker log \d{4}\/result\.json$/, 'no owner path for the model');
     assert.equal(r.out('rev-parse', 'HEAD^'), before);
     assert.equal(r.out('log', '-1', '--format=%an <%ae>'), 'Broker <broker@example.invalid>');
     assert.match(r.out('status', '--porcelain'), /\?\? other\.txt/);

@@ -5,7 +5,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { sha256 } from '../common/digest.ts';
 import { isObject, JsonError, type JsonValue, parseStrictJson } from '../common/json.ts';
-import { insideAnyRoot } from '../common/paths.ts';
+import { insideAnyRoot, samePath } from '../common/paths.ts';
 
 export const SCHEMA = 'agent-handoff/broker-policy';
 export const VERSION = 1;
@@ -225,6 +225,17 @@ export function parsePolicy(data: Uint8Array, path = '<memory>'): Policy {
 }
 
 /** Load a policy that agents cannot edit: it must live outside every agent-writable root. */
+/** The repository's real top level is on the policy allow list (each entry compared by real path). */
+export function repositoryAllowed(policy: Policy, top: string): boolean {
+  return policy.repositories.some((path) => {
+    try {
+      return samePath(realpathSync.native(resolve(path)), top);
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function loadPolicy(value: string, untrustedRoots: string[]): Policy {
   const given = resolve(value);
   let resolved: string;

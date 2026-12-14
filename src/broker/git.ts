@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from '
 import { join, resolve } from 'node:path';
 import { sha256 } from '../common/digest.ts';
 import { inside, insideAnyRoot, posixRelative, samePath } from '../common/paths.ts';
-import type { Policy } from './policy.ts';
+import { type Policy, repositoryAllowed } from './policy.ts';
 
 const GIT_TIMEOUT_MS = 60_000;
 
@@ -81,14 +81,7 @@ export function checkRepository(context: Context): void {
     throw new Refusal('REPOSITORY_NOT_ALLOWED', 'The broker repository is not the top level of a Git repository: ' +
       quote(context.repository) + '.');
   }
-  const allowed = context.policy.repositories.some((path) => {
-    try {
-      return samePath(realpathSync.native(resolve(path)), top);
-    } catch {
-      return false;
-    }
-  });
-  if (!allowed) throw new Refusal('REPOSITORY_NOT_ALLOWED', 'Repository is not on the policy allow list: ' + quote(top) + '.');
+  if (!repositoryAllowed(context.policy, top)) throw new Refusal('REPOSITORY_NOT_ALLOWED', 'Repository is not on the policy allow list: ' + quote(top) + '.');
 }
 
 /** The branch name HEAD points to, or null for a detached HEAD. */

@@ -161,15 +161,9 @@ function providerEnvironment(provider: Provider, network: CodexNetwork, runDir: 
   return env;
 }
 
-/** The broker runs outside the sandbox and keeps the runner's own temp directory. */
-function brokerTemp(network: CodexNetwork): Record<string, string> {
-  if (network !== 'closed') return {};
-  const result: Record<string, string> = {};
-  for (const name of TEMP_VARIABLES) {
-    const value = process.env[name];
-    if (value) result[name] = value;
-  }
-  return result;
+/** The `-c` values passed to Codex for the run record; the broker registration is summarised by `broker`. */
+function configOverrides(argv: string[]): string[] {
+  return argv.flatMap((arg, index) => (argv[index - 1] === '-c' && !arg.startsWith('mcp_servers.') ? [arg] : []));
 }
 
 function prompt(task: string, handoff: string, runDir: string): string {
@@ -254,9 +248,11 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
   const options = (provider: Provider, runId: string) => ({
     codexNetwork,
     codexExtra: provider === 'codex' && broker !== null
-      ? brokerOverrides(broker, runId, workspace, writeDirs, verification?.manifest ?? null, brokerTemp(codexNetwork))
+      ? brokerOverrides(broker, runId, workspace, writeDirs, verification?.manifest ?? null)
       : [],
   });
+  // Values Codex cannot receive (a quote in a path) stop the run here, before any state changes.
+  if (broker !== null) options('codex', 'validation');
   if (args.checkEvidence) {
     if (verification === null) throw new RunnerError('--check-evidence requires --verify-manifest.');
     return checkEvidence(workspace, task, directory, verification);
@@ -312,7 +308,9 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
       if (signal.aborted) throw new InterruptedError('Interrupted before ' + provider + ' started.');
       taskState(task, 'in_progress', provider);
       attempts.push({ provider, status: 'started', started_utc: now(),
-        ...(provider === 'codex' ? { codex_network: codexNetwork, broker: broker !== null } : {}) });
+        ...(provider === 'codex' ? { codex_network: codexNetwork, broker: broker !== null,
+          codex_config_overrides: configOverrides(invocation(provider, command, writeDirs, claudeMode, codexMode,
+            options(provider, runId))) } : {}) });
       checkpoint(handoff, runDir, task, provider, 'started', attempts);
       console.log(provider + ': started; logs: ' + runDir);
       const text = prompt(task, handoff, runDir);

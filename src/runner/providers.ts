@@ -112,8 +112,9 @@ export function checkSubscription(provider: Provider, command: string[], workspa
 export const CODEX_NETWORK = ['closed', 'allowed'] as const;
 export type CodexNetwork = typeof CODEX_NETWORK[number];
 export const DEFAULT_CODEX_NETWORK: CodexNetwork = 'closed';
-// Per-run sandbox overrides (verified 2026-12-14): no network and no write access to the temp directories,
-// whatever the user's Codex configuration allows. The user's configuration file is never changed.
+// Per-run sandbox overrides that ask Codex to close the sandbox network and the temp directories, whatever the
+// user's configuration allows; the file is never changed. Codex accepted them on 2026-12-14 (a denied shell write
+// was observed); a shell-side connection test under them is still to be recorded in a real run.
 export const CODEX_CLOSED_NETWORK = [
   '-c', 'sandbox_workspace_write.network_access=false',
   '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
