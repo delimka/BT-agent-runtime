@@ -781,7 +781,7 @@ describe('Codex mode boundaries', () => {
     }
   });
 
-  test('PowerShell forwards Codex auto mode', { skip: !WINDOWS }, () => {
+  test('PowerShell forwards Codex auto mode', { skip: !WINDOWS && 'the PowerShell launcher is Windows-only' }, () => {
     w.scenario();
     writeFileSync(w.path('docs', 'agent-runner.local.json'), JSON.stringify({
       claude_cli: w.path('claude.mjs'), codex_cli: w.path('codex.mjs'),

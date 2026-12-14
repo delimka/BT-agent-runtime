@@ -6,6 +6,7 @@ import { cpSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { insideAnyRoot, resolvePath, samePath } from '../common/paths.ts';
 import { loadPolicy, type Policy, repositoryAllowed, toolTimeout } from '../broker/policy.ts';
+import { removeTemp } from '../broker/main.ts';
 import { codexOverrides } from '../broker/registration.ts';
 import * as gate from '../verification/gate.ts';
 import type { Manifest } from '../verification/manifest.ts';
@@ -99,6 +100,8 @@ export function copyBrokerLog(setup: BrokerSetup, runId: string, runDir: string)
   const target = join(runDir, LOG_DIRECTORY);
   const refuse = (reason: string) => console.error('codex: broker log not copied: ' + reason + '; it stays in ' +
     brokerLogDir(setup, runId) + '.');
+  // The broker's temp directory is scratch space, not evidence; it ends with the attempt.
+  removeTemp(brokerLogDir(setup, runId));
   try {
     if (!lstatSync(runDir).isDirectory() || !samePath(realpathSync.native(runDir), resolve(runDir))) {
       return refuse('the run directory is a link');

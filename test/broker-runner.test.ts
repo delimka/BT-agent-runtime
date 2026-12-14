@@ -174,6 +174,8 @@ describe('broker registration', () => {
     const setup = { logRoot: join(owner, 'logs') } as BrokerSetup;
     mkdirSync(join(owner, 'logs', 'run1'), { recursive: true });
     writeFileSync(join(owner, 'logs', 'run1', 'calls.jsonl'), '{}\n');
+    mkdirSync(join(owner, 'logs', 'run1', 'tmp'));
+    writeFileSync(join(owner, 'logs', 'run1', 'tmp', 'scratch.txt'), 'x');
     const elsewhere = join(owner, 'elsewhere');
     mkdirSync(elsewhere);
     const runDir = w.path('run1');
@@ -198,6 +200,8 @@ describe('broker registration', () => {
     assert.match(errors[0]!, /already exists/);
     assert.match(errors[1]!, /run directory is a link/);
     assert.equal(readFileSync(join(runDir, 'broker', 'calls.jsonl'), 'utf8'), '{}\n');
+    assert.ok(!existsSync(join(owner, 'logs', 'run1', 'tmp')));
+    assert.ok(!existsSync(join(runDir, 'broker', 'tmp')));
   });
 
   test('a dry run prints the Codex registration through -c overrides only', () => {
@@ -239,12 +243,14 @@ describe('broker registration', () => {
     const primary = readFileSync(join(owner, 'logs', runId, 'calls.jsonl'), 'utf8');
     assert.match(primary, /"outcome":"OK"/);
     assert.equal(readFileSync(join(runDir!, 'broker', 'calls.jsonl'), 'utf8'), primary);
+    assert.ok(!existsSync(join(owner, 'logs', runId, 'tmp')), 'the broker temp directory ends with the attempt');
+    assert.ok(!existsSync(join(runDir!, 'broker', 'tmp')));
     assert.equal(w.attempts().at(-1)!['broker'], true);
   });
 });
 
 describe('Windows PowerShell shims', () => {
-  test('broker overrides with spaces in paths survive an npm .ps1 shim', { skip: process.platform !== 'win32' }, () => {
+  test('broker overrides with spaces in paths survive an npm .ps1 shim', { skip: process.platform !== 'win32' && 'npm .ps1 shims and PowerShell are Windows-only' }, () => {
     // npm installs codex.cmd beside codex.ps1; the runner starts the .ps1 through PowerShell, which forwards $args.
     // The stdin branch is what npm's generated shim does, so the prompt reaches the CLI.
     writeFileSync(w.path('codex.ps1'), ['$node = "' + process.execPath + '"',
@@ -270,7 +276,7 @@ describe('Windows PowerShell shims', () => {
     assert.equal(gitIn(w.workspace, 'log', '-1', '--format=%s'), 'Through the shim');
   });
 
-  test('the runner starts Codex through an npm .ps1 shim and the prompt arrives on stdin', { skip: process.platform !== 'win32' }, () => {
+  test('the runner starts Codex through an npm .ps1 shim and the prompt arrives on stdin', { skip: process.platform !== 'win32' && 'npm .ps1 shims and PowerShell are Windows-only' }, () => {
     writeFileSync(w.path('codex.ps1'), ['$node = "' + process.execPath + '"',
       'if ($MyInvocation.ExpectingInput) { $input | & $node "$PSScriptRoot/codex.mjs" $args }',
       'else { & $node "$PSScriptRoot/codex.mjs" $args }', 'exit $LASTEXITCODE', ''].join('\r\n'));
@@ -284,7 +290,7 @@ describe('Windows PowerShell shims', () => {
     assert.deepEqual(w.calls(), ['codex']);
   });
 
-  test('PowerShell forwards the network and broker options', { skip: process.platform !== 'win32' }, () => {
+  test('PowerShell forwards the network and broker options', { skip: process.platform !== 'win32' && 'npm .ps1 shims and PowerShell are Windows-only' }, () => {
     w.scenario();
     writeFileSync(w.path('docs', 'agent-runner.local.json'), JSON.stringify({
       claude_cli: w.path('claude.mjs'), codex_cli: w.path('codex.mjs'),

@@ -286,15 +286,21 @@ describe('commit_task_branch', () => {
     await refused(broker, 'commit_task_branch', { paths: ['dir'], message: 'x' }, 'PATH_INVALID');
   });
 
-  test('a protected path in another letter case or through a Windows short name is refused', async () => {
+  test('a protected path in another letter case is refused', async () => {
     const insensitive = WINDOWS || process.platform === 'darwin';
     await refused(r.broker(), 'commit_task_branch', { paths: ['.GITHOOKS/pre-commit'], message: 'x' },
       insensitive ? 'PATH_PROTECTED' : 'PATH_INVALID');
-    if (!WINDOWS) return;
+  });
+
+  test('a protected path through a Windows 8.3 short name is refused', { skip: !WINDOWS && '8.3 names exist only on Windows' },
+    async (t) => {
     const listed = spawnSync(process.env['ComSpec'] ?? 'cmd.exe', ['/d', '/c', 'for %I in (.githooks) do @echo %~snxI'],
       { cwd: r.repo, encoding: 'utf8', windowsVerbatimArguments: true });
     const short = listed.stdout.trim();
-    if (listed.status !== 0 || !short || short.toLowerCase() === '.githooks') return; // 8.3 names are off on this volume.
+    if (listed.status !== 0 || !short || short.toLowerCase() === '.githooks') {
+      t.skip('8.3 short names are disabled on this volume');
+      return;
+    }
     await refused(r.broker(), 'commit_task_branch', { paths: [short + '/pre-commit'], message: 'x' }, 'PATH_LINK');
   });
 

@@ -1,7 +1,7 @@
 // Start the broker from the argv the runner fixed: validate the policy, log directory and repository, then serve
 // MCP over stdio. Exit 2 when the start-up arguments are unusable. Docs: docs/plans/mcp-capability-broker.md.
 
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { resolveExecutable } from '../common/executables.ts';
 import { insideAnyRoot } from '../common/paths.ts';
@@ -35,6 +35,15 @@ export class StartupError extends Error {}
 
 export const TEMP_DIRECTORY = 'tmp';
 const TEMP_VARIABLES = ['TEMP', 'TMP', 'TMPDIR'];
+
+/** Remove the broker's temp directory; the runner also does this when the attempt ends, in case the broker was stopped. */
+export function removeTemp(logDir: string): void {
+  try {
+    rmSync(join(logDir, TEMP_DIRECTORY), { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    // A file still open by a stopped child; the next run's broker starts with whatever is left.
+  }
+}
 
 /** `env` with every temp variable pointing at `temp`, whatever the parent passed. */
 export function withTemp(env: NodeJS.ProcessEnv, temp: string): NodeJS.ProcessEnv {
@@ -111,6 +120,7 @@ export async function main(argv: string[]): Promise<number> {
     base_commit: context.baseCommit, tools: Object.keys(context.policy.tools) });
   await serve(process.stdin, process.stdout, (request) => broker.handle(request),
     (error) => broker.log({ event: 'invalid_message', code: error.code, reason: error.message }));
+  removeTemp(context.logDir);
   broker.log({ event: 'stopped' });
   return 0;
 }
