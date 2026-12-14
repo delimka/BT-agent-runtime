@@ -65,7 +65,8 @@ export async function runChild(argv: string[], options: ChildOptions): Promise<C
     result.startError = prepared;
     return result;
   }
-  const output = openSync(options.outputFile, 'a');
+  // Not append mode: MSYS programs (Git hooks on Windows) cannot write to an append-only handle.
+  const output = openSync(options.outputFile, 'w');
   try {
     const child = spawn(prepared.command, prepared.args, {
       ...newProcessGroup(), cwd: options.cwd, env: options.env, windowsVerbatimArguments: prepared.verbatim,

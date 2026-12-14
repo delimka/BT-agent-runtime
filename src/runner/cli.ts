@@ -12,6 +12,7 @@ const USAGE = [
   '                [--claude-mode CLAUDE_MODE] [--codex-mode {sandbox,auto}] [--write-dir WRITE_DIR] [--timeout TIMEOUT]',
   '                [--quota-threshold QUOTA_THRESHOLD] [--quota-grace QUOTA_GRACE] [--usage-poll USAGE_POLL]',
   '                [--verify-manifest VERIFY_MANIFEST] [--verify-root VERIFY_ROOT]',
+  '                [--codex-network {closed,allowed}] [--broker-policy BROKER_POLICY] [--broker-log-dir BROKER_LOG_DIR]',
   '                [--init | --doctor | --dry-run | --check-evidence]',
 ].join('\n');
 const HELP = [
@@ -46,6 +47,13 @@ const HELP = [
   '                        request then stands only after these checks pass',
   '  --verify-root VERIFY_ROOT',
   '                        Repository the checks run in and fingerprint: the workspace (default) or a --write-dir',
+  '  --codex-network {closed,allowed}',
+  '                        Codex sandbox network for this run (default: closed, with temp directories excluded)',
+  '  --broker-policy BROKER_POLICY',
+  '                        Owner-controlled capability broker policy outside every agent-writable root; registers',
+  '                        the broker for Codex runs (needs --codex-mode auto)',
+  '  --broker-log-dir BROKER_LOG_DIR',
+  '                        Owner-controlled directory for the primary broker log, outside every agent-writable root',
   '  --init',
   '  --doctor',
   '  --dry-run',
@@ -53,12 +61,14 @@ const HELP = [
 ].join('\n');
 
 type ValueField = 'workspace' | 'handoff' | 'settings' | 'task' | 'start' | 'claudeCli' | 'codexCli' | 'claudeMode' | 'codexMode' |
-  'writeDir' | 'timeout' | 'quotaThreshold' | 'quotaGrace' | 'usagePoll' | 'verifyManifest' | 'verifyRoot';
+  'writeDir' | 'timeout' | 'quotaThreshold' | 'quotaGrace' | 'usagePoll' | 'verifyManifest' | 'verifyRoot' | 'codexNetwork' |
+  'brokerPolicy' | 'brokerLogDir';
 const VALUES: Record<string, ValueField> = {
   '--workspace': 'workspace', '--handoff': 'handoff', '--settings': 'settings', '--task': 'task', '--start': 'start',
   '--claude-cli': 'claudeCli', '--codex-cli': 'codexCli', '--claude-mode': 'claudeMode', '--codex-mode': 'codexMode', '--write-dir': 'writeDir',
   '--timeout': 'timeout', '--quota-threshold': 'quotaThreshold', '--quota-grace': 'quotaGrace',
   '--usage-poll': 'usagePoll', '--verify-manifest': 'verifyManifest', '--verify-root': 'verifyRoot',
+  '--codex-network': 'codexNetwork', '--broker-policy': 'brokerPolicy', '--broker-log-dir': 'brokerLogDir',
 };
 const MODES: Record<string, 'init' | 'doctor' | 'dryRun' | 'checkEvidence'> = {
   '--init': 'init', '--doctor': 'doctor', '--dry-run': 'dryRun', '--check-evidence': 'checkEvidence',
@@ -84,7 +94,7 @@ export function parse(argv: string[]): RunArgs | null {
     workspace: process.cwd(), handoff: 'docs/HANDOFF.md', settings: 'docs/agent-runner.local.json', task: null,
     start: 'claude', claudeCli: null, codexCli: null, claudeMode: null, codexMode: null, writeDir: [], timeout: 3600,
     quotaThreshold: DEFAULT_QUOTA_THRESHOLD, quotaGrace: DEFAULT_QUOTA_GRACE, usagePoll: USAGE_POLL_SECONDS,
-    verifyManifest: null, verifyRoot: null, init: false, doctor: false, dryRun: false, checkEvidence: false,
+    verifyManifest: null, verifyRoot: null, codexNetwork: 'closed', brokerPolicy: null, brokerLogDir: null, init: false, doctor: false, dryRun: false, checkEvidence: false,
   };
   let mode: string | null = null;
   let threshold: string | null = null;
@@ -125,6 +135,12 @@ export function parse(argv: string[]): RunArgs | null {
         break;
       case 'quotaThreshold':
         threshold = value;
+        break;
+      case 'codexNetwork':
+        if (value !== 'closed' && value !== 'allowed') {
+          throw new UsageError("argument --codex-network: invalid choice: '" + value + "' (choose from 'closed', 'allowed')");
+        }
+        args.codexNetwork = value;
         break;
       case 'timeout':
       case 'quotaGrace':

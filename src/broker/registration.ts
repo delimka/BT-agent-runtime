@@ -18,6 +18,7 @@ export interface Launch {
   logDir: string;
   manifest: { path: string; digest: string } | null;
   toolTimeoutSeconds: number;
+  env?: Record<string, string>; // Extra environment for the server process, e.g. the runner's temp directory.
 }
 
 /** The broker's argv; every value comes from the runner, none from the agent. */
@@ -51,5 +52,9 @@ export function codexOverrides(launch: Launch): string[] {
     '-c', prefix + 'args=[' + args.map(tomlLiteral).join(', ') + ']',
     '-c', prefix + 'startup_timeout_sec=' + STARTUP_TIMEOUT_SECONDS,
     '-c', prefix + 'tool_timeout_sec=' + Math.ceil(launch.toolTimeoutSeconds),
+    ...Object.entries(launch.env ?? {}).flatMap(([name, value]) => {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error('Invalid environment name: ' + JSON.stringify(name));
+      return ['-c', prefix + 'env.' + name + '=' + tomlLiteral(value)];
+    }),
   ];
 }

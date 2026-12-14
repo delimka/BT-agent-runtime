@@ -109,13 +109,31 @@ export function checkSubscription(provider: Provider, command: string[], workspa
   }
 }
 
+export const CODEX_NETWORK = ['closed', 'allowed'] as const;
+export type CodexNetwork = typeof CODEX_NETWORK[number];
+export const DEFAULT_CODEX_NETWORK: CodexNetwork = 'closed';
+// Per-run sandbox overrides (verified 2026-12-14): no network and no write access to the temp directories,
+// whatever the user's Codex configuration allows. The user's configuration file is never changed.
+export const CODEX_CLOSED_NETWORK = [
+  '-c', 'sandbox_workspace_write.network_access=false',
+  '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+  '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+];
+
+export interface InvocationOptions {
+  codexNetwork?: CodexNetwork;
+  codexExtra?: string[]; // Further `-c` overrides, such as the broker registration.
+}
+
 export function invocation(provider: Provider, command: string[], writeDirs: string[], claudeMode: string,
-  codexMode: CodexMode = DEFAULT_CODEX_MODE): string[] {
+  codexMode: CodexMode = DEFAULT_CODEX_MODE, options: InvocationOptions = {}): string[] {
   // Always explicit, so a user-level bypass default is never inherited.
+  const network = options.codexNetwork ?? DEFAULT_CODEX_NETWORK;
   const result = provider === 'claude'
     ? [...command, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', claudeMode]
     : [...command, 'exec', '--json', ...(codexMode === 'auto' ? ['--approve-for-me'] : ['--sandbox', 'workspace-write']),
-      '-c', 'model_provider="openai"', '-c', 'forced_login_method="chatgpt"'];
+      '-c', 'model_provider="openai"', '-c', 'forced_login_method="chatgpt"',
+      ...(network === 'closed' ? CODEX_CLOSED_NETWORK : []), ...(options.codexExtra ?? [])];
   // --approve-for-me itself selects workspace-write; Codex refuses combining it with --sandbox.
   for (const path of writeDirs) result.push('--add-dir', path);
   return provider === 'codex' ? [...result, '-'] : result;

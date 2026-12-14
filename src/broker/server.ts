@@ -2,7 +2,7 @@
 // one log record per call. Docs: docs/plans/mcp-capability-broker.md, section 3.
 
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonical } from '../common/digest.ts';
 import { isRecord, now } from '../common/files.ts';
@@ -182,7 +182,9 @@ export class Broker {
   }
 
   private async call(params: unknown): Promise<ToolResult> {
-    const callId = String(++this.calls).padStart(4, '0');
+    let callId = String(++this.calls).padStart(4, '0');
+    // A later broker in the same log directory continues the numbering instead of reusing a call directory.
+    while (existsSync(join(this.context.logDir, callId))) callId = String(++this.calls).padStart(4, '0');
     const started = performance.now();
     const name = isRecord(params) ? params['name'] : undefined;
     const rawArgs = isRecord(params) ? params['arguments'] : undefined;
