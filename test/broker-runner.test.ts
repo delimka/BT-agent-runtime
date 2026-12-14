@@ -1,0 +1,213 @@
+// Runner side of the capability broker and the network-closed Codex sandbox: argv, environment and refusals
+// before any model starts. Fake CLIs only; no model, account or network.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { afterEach, beforeEach, describe, test } from 'node:test';
+import { SCHEMA as POLICY_SCHEMA } from '../src/broker/policy.ts';
+import { codexOverrides, ENTRY, tomlLiteral } from '../src/broker/registration.ts';
+import { CODEX_CLOSED_NETWORK } from '../src/runner/providers.ts';
+import { RunnerWorkspace } from './runner-helpers.ts';
+
+const BRANCH = 'task/012-broker';
+let w: RunnerWorkspace;
+let owner: string;
+
+function gitIn(cwd: string, ...args: string[]): string {
+  const result = spawnSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
+    ...args], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+function writePolicy(changes: object = {}): string {
+  const path = join(owner, 'policy.json');
+  writeFileSync(path, JSON.stringify({
+    schema: POLICY_SCHEMA, version: 1, repositories: [w.workspace], branch_pattern: 'task/[0-9]{3}-[a-z0-9-]+',
+    author: { name: 'Broker', email: 'broker@example.invalid' }, tools: { commit_task_branch: { timeout_seconds: 30 } },
+    ...changes,
+  }));
+  return path;
+}
+
+const brokerArgs = (...extra: string[]) => ['--task', 'task.md', '--start', 'codex', '--codex-mode', 'auto',
+  '--broker-policy', join(owner, 'policy.json'), '--broker-log-dir', join(owner, 'logs'), ...extra];
+const codexArgv = (): string[] => JSON.parse(readFileSync(w.path('codex.argv.json'), 'utf8'));
+const runDirs = () => readdirSync(w.path('docs', '.agent-runs'), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory()).map((entry) => w.path('docs', '.agent-runs', entry.name));
+
+beforeEach(() => {
+  w = new RunnerWorkspace();
+  owner = realpathSync.native(mkdtempSync(join(tmpdir(), 'broker owner ')));
+  gitIn(w.workspace, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  gitIn(w.workspace, 'add', '-A');
+  gitIn(w.workspace, 'commit', '-q', '--no-verify', '-m', 'Base');
+  gitIn(w.workspace, 'checkout', '-q', '-b', BRANCH);
+  writePolicy();
+});
+afterEach(() => {
+  w.cleanup();
+  rmSync(owner, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe('network-closed Codex runs', () => {
+  test('Codex runs are network-closed by default with temp files in the run directory', () => {
+    w.scenario();
+    const result = w.invoke('--task', 'task.md', '--start', 'codex');
+    assert.equal(result.returncode, 0, result.stderr);
+    const argv = codexArgv();
+    const at = argv.indexOf(CODEX_CLOSED_NETWORK[1]!);
+    assert.deepEqual(argv.slice(at - 1, at + 5), CODEX_CLOSED_NETWORK);
+    assert.deepEqual(CODEX_CLOSED_NETWORK.filter((_, index) => index % 2 === 1), [
+      'sandbox_workspace_write.network_access=false', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
+      'sandbox_workspace_write.exclude_slash_tmp=true']);
+    assert.ok(!argv.some((arg) => arg.startsWith('mcp_servers.')));
+    const env = JSON.parse(readFileSync(w.path('codex.env.json'), 'utf8'));
+    const [runDir] = runDirs();
+    assert.equal(env.TEMP, join(runDir!, 'tmp'));
+    assert.equal(env.TMP, env.TEMP);
+    assert.equal(env.TMPDIR, env.TEMP);
+    assert.ok(existsSync(env.TEMP));
+    const ignored = spawnSync('git', ['check-ignore', '-q', relative(w.workspace, join(env.TEMP, 'x.txt'))],
+      { cwd: w.workspace });
+    assert.equal(ignored.status, 0, 'the agent temp directory is Git-ignored');
+    const attempt = w.attempts().at(-1)!;
+    assert.equal(attempt['codex_network'], 'closed');
+    assert.equal(attempt['broker'], false);
+  });
+
+  test('the owner can allow network for one run, and the record says so', () => {
+    w.scenario();
+    const result = w.invoke('--task', 'task.md', '--start', 'codex', '--codex-network', 'allowed');
+    assert.equal(result.returncode, 0, result.stderr);
+    assert.ok(!codexArgv().some((arg) => arg.startsWith('sandbox_workspace_write.')));
+    const env = JSON.parse(readFileSync(w.path('codex.env.json'), 'utf8'));
+    assert.equal(env.TEMP, w.env['TEMP'] ?? null);
+    assert.equal(w.attempts().at(-1)!['codex_network'], 'allowed');
+  });
+
+  test('Claude runs keep their environment and get no Codex overrides', () => {
+    w.scenario();
+    const result = w.invoke('--task', 'task.md', '--start', 'claude');
+    assert.equal(result.returncode, 0, result.stderr);
+    const argv = JSON.parse(readFileSync(w.path('claude.argv.json'), 'utf8'));
+    assert.ok(!argv.some((arg: string) => arg.includes('sandbox_workspace_write') || arg.includes('mcp_servers')));
+    assert.equal(JSON.parse(readFileSync(w.path('claude.env.json'), 'utf8')).TEMP, w.env['TEMP'] ?? null);
+    assert.equal(w.attempts().at(-1)!['codex_network'], undefined);
+  });
+
+  test('an unknown network choice is a usage error', () => {
+    const result = w.invoke('--task', 'task.md', '--codex-network', 'open');
+    assert.equal(result.returncode, 2);
+    assert.match(result.stderr, /invalid choice: 'open'/);
+  });
+});
+
+describe('broker registration', () => {
+  test('the broker needs automatic approval review and refuses to start without it', () => {
+    w.scenario();
+    const argv = brokerArgs().filter((arg) => arg !== '--codex-mode' && arg !== 'auto');
+    const result = w.invoke(...argv);
+    assert.equal(result.returncode, 1);
+    assert.match(result.stderr, /needs --codex-mode auto.*--approve-for-me/);
+    assert.deepEqual(w.calls(), []);
+  });
+
+  test('unsafe broker configuration stops the run before any model starts', () => {
+    w.scenario();
+    const inside = w.path('policy.json');
+    writeFileSync(inside, readFileSync(join(owner, 'policy.json')));
+    const cases: [string[], RegExp][] = [
+      [brokerArgs().slice(0, -2), /--broker-policy requires --broker-log-dir/],
+      [['--task', 'task.md', '--broker-log-dir', join(owner, 'logs')], /--broker-log-dir requires --broker-policy/],
+      [brokerArgs('--broker-log-dir', w.path('logs')), /--broker-log-dir must be outside/],
+      [[...brokerArgs(), '--broker-policy', inside], /policy must be outside/],
+    ];
+    for (const [argv, pattern] of cases) {
+      const result = w.invoke(...argv);
+      assert.equal(result.returncode, 1, argv.join(' '));
+      assert.match(result.stderr, pattern);
+    }
+    writePolicy({ repositories: [owner] });
+    let result = w.invoke(...brokerArgs());
+    assert.match(result.stderr, /not on the policy allow list/);
+    writePolicy();
+    gitIn(w.workspace, 'checkout', '-q', 'main');
+    result = w.invoke(...brokerArgs());
+    assert.match(result.stderr, /must be on a task branch.*"main"/);
+    gitIn(w.workspace, 'checkout', '-q', BRANCH);
+    writePolicy({ base_ref: 'trunk' });
+    result = w.invoke(...brokerArgs());
+    assert.match(result.stderr, /base_ref "trunk" does not exist/);
+    assert.deepEqual(w.calls(), []);
+    assert.ok(!existsSync(join(owner, 'logs', 'x')));
+  });
+
+  test('a dry run prints the Codex registration through -c overrides only', () => {
+    w.scenario();
+    const result = w.invoke(...brokerArgs('--dry-run'));
+    assert.equal(result.returncode, 0, result.stderr);
+    const codex = result.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[])
+      .find((argv) => argv.includes('exec'))!;
+    assert.ok(!codex.includes('--trust'));
+    assert.ok(codex.includes('--approve-for-me'));
+    const overrides = codex.filter((arg) => arg.startsWith('mcp_servers.broker.'));
+    assert.deepEqual(overrides.map((arg) => arg.slice(0, arg.indexOf('='))), ['mcp_servers.broker.command',
+      'mcp_servers.broker.args', 'mcp_servers.broker.startup_timeout_sec', 'mcp_servers.broker.tool_timeout_sec',
+      ...['TEMP', 'TMP', 'TMPDIR'].filter((name) => w.env[name]).map((name) => 'mcp_servers.broker.env.' + name)]);
+    assert.ok(overrides.every((arg) => !arg.includes('"')), 'TOML literal strings only');
+    assert.match(overrides[1]!, /--policy-digest', 'sha256:[0-9a-f]{64}'/);
+    assert.match(overrides[1]!, new RegExp("'--branch', '" + BRANCH + "'"));
+    assert.equal(overrides[3], 'mcp_servers.broker.tool_timeout_sec=90');
+    assert.ok(!existsSync(join(owner, 'logs')), 'a dry run creates no log directory');
+  });
+
+  test('Codex starts the broker from the overrides; it commits and its log reaches the run directory', () => {
+    writeFileSync(w.path('feature.txt'), 'new work\n');
+    w.scenario('success', { broker: true, broker_calls: [
+      { name: 'commit_task_branch', arguments: { paths: ['feature.txt'], message: 'Add feature' } }] });
+    const result = w.invoke(...brokerArgs());
+    assert.equal(result.returncode, 0, result.stderr);
+    const session = JSON.parse(readFileSync(w.path('codex.broker.json'), 'utf8'));
+    assert.equal(session.status, 0, session.stderr);
+    const byId = new Map(session.responses.map((response: { id: number }) => [response.id, response]));
+    assert.equal((byId.get(0) as { error: { code: number } }).error.code, -32601);
+    assert.deepEqual((byId.get(2) as { result: { tools: { name: string }[] } }).result.tools.map((tool) => tool.name),
+      ['commit_task_branch']);
+    const commit = JSON.parse((byId.get(10) as { result: { content: { text: string }[] } }).result.content[0]!.text);
+    assert.equal(commit.commit, gitIn(w.workspace, 'rev-parse', 'HEAD'));
+    assert.equal(gitIn(w.workspace, 'log', '-1', '--format=%s'), 'Add feature');
+    const [runDir] = runDirs();
+    const runId = runDir!.split(/[\\/]/).pop()!;
+    const primary = readFileSync(join(owner, 'logs', runId, 'calls.jsonl'), 'utf8');
+    assert.match(primary, /"outcome":"OK"/);
+    assert.equal(readFileSync(join(runDir!, 'broker', 'calls.jsonl'), 'utf8'), primary);
+    assert.equal(w.attempts().at(-1)!['broker'], true);
+  });
+});
+
+describe('registration values', () => {
+  test('TOML literal strings refuse quotes and control characters', () => {
+    assert.equal(tomlLiteral('a b'), "'a b'");
+    assert.throws(() => tomlLiteral("it's"), /cannot be passed/);
+    assert.throws(() => tomlLiteral('a\nb'), /cannot be passed/);
+  });
+
+  test('the server argv carries every runner-fixed value', () => {
+    const overrides = codexOverrides({ policy: '/owner/policy.json', policyDigest: 'sha256:' + '0'.repeat(64),
+      repository: '/repo', workspace: '/work', writeDirs: ['/repo'], branch: BRANCH, baseCommit: 'a'.repeat(40),
+      logDir: '/owner/logs/run', manifest: { path: '/owner/manifest.json', digest: 'sha256:' + '1'.repeat(64) },
+      toolTimeoutSeconds: 120.5, env: { TEMP: '/tmp' } });
+    const args = overrides[3]!;
+    for (const flag of ['--policy', '--policy-digest', '--repository', '--workspace', '--write-dir', '--branch',
+      '--base-commit', '--log-dir', '--manifest', '--manifest-digest']) {
+      assert.ok(args.includes("'" + flag + "'"), flag);
+    }
+    assert.ok(args.includes(tomlLiteral(ENTRY).slice(1, -1)));
+    assert.equal(overrides[7], 'mcp_servers.broker.tool_timeout_sec=121');
+    assert.equal(overrides[9], "mcp_servers.broker.env.TEMP='/tmp'");
+  });
+});
