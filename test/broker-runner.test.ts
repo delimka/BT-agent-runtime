@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -186,6 +186,50 @@ describe('broker registration', () => {
     assert.match(primary, /"outcome":"OK"/);
     assert.equal(readFileSync(join(runDir!, 'broker', 'calls.jsonl'), 'utf8'), primary);
     assert.equal(w.attempts().at(-1)!['broker'], true);
+  });
+});
+
+describe('Windows PowerShell shims', () => {
+  test('broker overrides with spaces in paths survive an npm .ps1 shim', { skip: process.platform !== 'win32' }, () => {
+    // npm installs codex.cmd beside codex.ps1; the runner starts the .ps1 through PowerShell, which forwards $args.
+    // The stdin branch is what npm's generated shim does, so the prompt reaches the CLI.
+    writeFileSync(w.path('codex.ps1'), ['$node = "' + process.execPath + '"',
+      'if ($MyInvocation.ExpectingInput) { $input | & $node "$PSScriptRoot/codex.mjs" $args }',
+      'else { & $node "$PSScriptRoot/codex.mjs" $args }', 'exit $LASTEXITCODE', ''].join('\r\n'));
+    writeFileSync(w.path('feature.txt'), 'new work\n');
+    w.scenario('success', { broker: true, broker_calls: [
+      { name: 'commit_task_branch', arguments: { paths: ['feature.txt'], message: 'Through the shim' } }] });
+    const dry = w.invoke(...brokerArgs('--dry-run'));
+    assert.equal(dry.returncode, 0, dry.stderr);
+    const printed = dry.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[])
+      .find((argv) => argv.includes('exec'))!;
+    // Without the trailing '-': PowerShell -File refuses a bare '-' argument (see the runner's known issue).
+    const args = printed.slice(printed.indexOf('exec'), -1);
+    assert.match(w.workspace + owner, / /, 'the test paths contain spaces');
+    mkdirSync(join(owner, 'logs'), { recursive: true });
+    const result = spawnSync('powershell', ['-NoLogo', '-NoProfile', '-File', w.path('codex.ps1'), ...args],
+      { cwd: w.workspace, env: w.env, input: 'prompt', encoding: 'utf8', timeout: 90000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(codexArgv(), args.map((arg) => arg.replaceAll('"', ''))); // PowerShell 5.1 drops double quotes.
+    const session = JSON.parse(readFileSync(w.path('codex.broker.json'), 'utf8'));
+    assert.equal(session.status, 0, session.stderr);
+    assert.equal(gitIn(w.workspace, 'log', '-1', '--format=%s'), 'Through the shim');
+  });
+
+  test('PowerShell forwards the network and broker options', { skip: process.platform !== 'win32' }, () => {
+    w.scenario();
+    writeFileSync(w.path('docs', 'agent-runner.local.json'), JSON.stringify({
+      claude_cli: w.path('claude.mjs'), codex_cli: w.path('codex.mjs'),
+    }));
+    const result = spawnSync('powershell', ['-NoLogo', '-NoProfile', '-File',
+      join(ENTRY, '..', '..', 'scripts', 'run_task.ps1'), '-Task', 'task.md', '-Workspace', w.workspace,
+      '-Start', 'codex', '-CodexMode', 'auto', '-CodexNetwork', 'allowed', '-BrokerPolicy', join(owner, 'policy.json'),
+      '-BrokerLogDir', join(owner, 'logs')], { cwd: w.workspace, env: w.env, encoding: 'utf8', timeout: 60000 });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    const argv = codexArgv();
+    assert.ok(!argv.some((arg) => arg.startsWith('sandbox_workspace_write.')));
+    assert.ok(argv.some((arg) => arg.startsWith('mcp_servers.broker.command=')));
   });
 });
 
