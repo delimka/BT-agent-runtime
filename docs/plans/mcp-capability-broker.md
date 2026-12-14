@@ -433,4 +433,5 @@ Where the implementation differs from the draft above:
 Still open for the real run: Codex's handling of `-c ... env.*` and the environment it gives MCP servers;
 whether per-tool `approval_mode` makes approval deterministic; tool-call timeouts; Claude items 4-7. Fixed
 after QA: the runner no longer passes a bare `-` to `codex exec` (Windows PowerShell `-File` refused it through
-the npm shim); Codex reads the prompt from stdin when no prompt argument is given.
+the npm shim); Codex reads the prompt from stdin when no prompt argument is given. The runner also no longer
+starts PowerShell detached: Windows PowerShell 5.1 without a console exits 0 without running the shim script.
