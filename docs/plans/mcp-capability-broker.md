@@ -399,7 +399,8 @@ Scope addition (Founder): runner Codex runs are network-closed by default throug
 `--codex-network allowed` opts out for one run, and the run record states which was used. Because the temp
 directories are then read-only to the sandbox, the Codex process gets `TEMP`/`TMP`/`TMPDIR` in its Git-ignored
 run directory. The broker does not rely on Codex passing an environment: at start it points `TEMP`/`TMP`/`TMPDIR`
-for itself and every child (Git, hooks, package manager, checks) at `tmp/` in its own log directory.
+for itself and every child (Git, hooks, package manager, checks) at `tmp/` in its own log directory. The broker removes
+that folder when it stops, and the runner removes it again when the attempt ends, before copying the log.
 
 Where the implementation differs from the draft above:
 
