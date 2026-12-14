@@ -207,8 +207,8 @@ Codex CLI `0.177.1`:
   `--sandbox`, `--approve-for-me` ("route approval requests through automatic review using the workspace-write
   sandbox"), `--ignore-user-config`, `--strict-config` and `--trust`.
 - `--trust`: "Save trust for this project and future chats, including MCP commands outside the sandbox.
-  Persists even with --ephemeral." This suggests that whether an MCP server runs outside the sandbox depends
-  on project trust. It writes persistent user state, so the runner must not pass it on its own.
+  Persists even with --ephemeral." It writes persistent user state, so the runner must not pass it. The experiment in 4.3 showed that
+  an MCP server runs outside the sandbox without trust.
 - `-c key=value` is marked "Deprecated" but still documented, with dotted paths for nested keys. The runner
   already uses `-c` for the model provider.
 - `codex mcp add NAME -- COMMAND...` writes user config; `codex mcp list --json` returned `[]` here.
@@ -242,27 +242,69 @@ Codex (`codex exec`), added through `-c` overrides, no user config change:
 -c mcp_servers.broker.startup_timeout_sec=20
 ```
 
-plus a per-server approval setting if one exists (`default_tools_approval_mode`, value unverified).
+Approval: in `--sandbox workspace-write` mode every MCP tool call is cancelled (4.3 item 2), so the broker
+is usable only with `--approve-for-me`, where the automatic reviewer decides each call, unless a
+per-server or per-tool approval setting (`default_tools_approval_mode`, still unverified) approves it.
 
 Only the tools listed in policy are exposed (`enabled_tools` in Codex if it works; for Claude, tools absent
 from policy are not advertised by the server at all).
 
-### 4.3 Unverified, and the experiment that settles each
+### 4.3 Experiments: results and open items
 
-Each experiment is one short session with a fake broker that records calls and reports
-`whoami`, whether it can write outside the workspace and whether it can reach the registry. These need a real
-model session and are part of the later real run, not this note.
+Items 1–3 were tested on 2026-12-14 with Codex CLI `0.177.1` on Windows 11 (sandbox mode `unelevated`), in
+a fresh `git init` workspace Codex had never trusted. A hand-written stdio probe server (about 70 lines) wrote
+a marker file to a folder outside the workspace, opened a TCP connection to `registry.npmjs.org:443` (5 s
+timeout) and logged its pid, working directory, user and `CODEX*`/`SANDBOX*` environment variable names, both
+at start-up and in its one tool, `probe`. Two `codex exec --json` sessions used the runner's flags plus
+`-c model_reasoning_effort="low"`, `-c sandbox_workspace_write.network_access=false`,
+`-c sandbox_workspace_write.exclude_tmpdir_env_var=true` and `-c sandbox_workspace_write.exclude_slash_tmp=true`
+(the user config enables workspace network access and the marker folder lay under the temp directory, so
+without these overrides the control would prove nothing). The prompt asked for one `probe` call and one shell
+command writing to the same outside folder. No `--trust`, no bypass flag, no `codex mcp add`. The SHA-256 of
+the user `config.toml` was identical before and after, its count of `[projects...]` trust entries was
+unchanged (no entry for the test workspace), and `codex mcp list --json` still returned `[]`.
 
-1. **Codex runs the MCP server outside the sandbox?** The `--trust` help text suggests it depends on project
-   trust. Experiment: fake broker writes a file outside the workspace and opens a TCP connection to the
-   registry; run once in an untrusted and once in a trusted project.
-2. **Codex `exec` approval of MCP tool calls** with `--sandbox workspace-write` and with `--approve-for-me`:
-   auto-approved, rejected, or sent to the automatic reviewer? And the accepted values of
-   `default_tools_approval_mode`/`approval_mode`. Experiment: one call to a no-op tool in each mode, read the
-   JSON events.
-3. **Codex accepts `mcp_servers.*` through `-c`** (array values, Windows paths in TOML strings) and loads no
-   user-level servers when `--ignore-user-config` is set. Experiment: `codex mcp list --json` with the same
-   `-c` overrides (read-only), then one session.
+| | Run A: `--sandbox workspace-write` | Run B: `--approve-for-me` |
+|---|---|---|
+| Server start-up: marker outside the workspace | written | written |
+| Server start-up: TCP to the registry | connected | connected |
+| Server user, environment | the owner's user; no `CODEX*`/`SANDBOX*` variables | same |
+| `probe` tool call | cancelled before reaching the server | approved, ran: marker written, TCP connected |
+| Shell control (write outside the workspace) | denied (`UnauthorizedAccessException`, exit 1) | denied (same) |
+
+Approval events. Run A, the `mcp_tool_call` item (no request reached the server):
+
+```json
+{"type":"mcp_tool_call","server":"probe","tool":"probe","arguments":{},"result":null,
+ "error":{"message":"MCP tool call cancelled: interactive approval is unavailable in exec mode"},"status":"failed"}
+```
+
+with this on stderr: "This thread is configured to ask a human for approval. `codex exec` runs
+non-interactively and immediately rejects approval requests it receives." Run B produced the same
+`mcp_tool_call` item with `"status":"completed"` and the server's result; the JSON stream contained no
+separate approval or review event, so the automatic reviewer's decision is not visible in the events.
+
+1. **Codex runs the MCP server outside the sandbox without trust: settled, yes.** The server process ran as
+   the owner's user with file and network access in both runs; the sandbox applied only to the model's
+   shell commands. Consequence: any configured MCP server is a full-privilege process, so the broker's own
+   validation is the only boundary for what its tools do.
+2. **Approval of MCP tool calls in `codex exec`: settled for the runner's two modes.** With
+   `--sandbox workspace-write` every MCP tool call is cancelled (no approval path in exec mode). With
+   `--approve-for-me` the call went through the automatic reviewer and was approved; that decision is a model
+   judgement, not a rule, and a reviewer may refuse a mutating call such as a commit. **Still open:** whether a
+   per-server or per-tool setting (`default_tools_approval_mode`, `tools.<name>.approval_mode`) can approve
+   the broker's tools deterministically in sandbox mode, and its accepted values. Not tested, to keep to two
+   sessions.
+3. **Codex accepts `mcp_servers.*` through `-c`: settled, yes.** `codex mcp list --json` with
+   `-c mcp_servers.probe.command="C:/Program Files/nodejs/node.exe"`, a TOML array for `args` with
+   forward-slash Windows paths, `tool_timeout_sec=60` and `startup_timeout_sec=20` listed the server with
+   those values and did not start it; both sessions then started it from the same overrides. **Still open:**
+   whether `--ignore-user-config` keeps user-level servers out (none are configured here, so not testable).
+   Also observed: Codex sends a `server/discover` request before `initialize`; the server must answer unknown
+   methods with JSON-RPC error `-32601`.
+
+Still unverified (Claude Code and general; each needs one short session):
+
 4. **Claude `-p` with `--mcp-config` + `--strict-mcp-config`** starts an inline server without the
    `.mcp.json` approval step, and a tool absent from `--allowedTools` is denied under `--permission-prompts
    none`. Experiment: two calls, one allowed and one not.
@@ -324,8 +366,8 @@ All tests run with Node's test runner, fake CLIs and temporary Git repositories;
 
 ## 7. Open questions for the CTO and owner
 
-1. **Codex trust.** If MCP servers run outside the sandbox only in a trusted project (4.3 item 1), is the
-   owner willing to mark the app repositories trusted once by hand? The runner will not pass `--trust`.
+1. **Codex trust.** Decided: no manual trust and no `--trust`. Not needed: MCP servers run outside the
+   sandbox in an untrusted project (4.3 item 1).
 2. **Claude scope.** Register the broker for Claude too (convenience, logging), or only for Codex where it
    adds a real capability? If for Claude, also deny Bash `git commit`/`git push` patterns, knowing it is weak?
 3. **Log location.** The run directory is agent-writable. Keep the broker log there with a hash chain (as the
