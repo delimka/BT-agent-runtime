@@ -257,8 +257,8 @@ describe('Windows PowerShell shims', () => {
     assert.equal(dry.returncode, 0, dry.stderr);
     const printed = dry.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[])
       .find((argv) => argv.includes('exec'))!;
-    // Without the trailing '-': PowerShell -File refuses a bare '-' argument (see the runner's known issue).
-    const args = printed.slice(printed.indexOf('exec'), -1);
+    const args = printed.slice(printed.indexOf('exec'));
+    assert.notEqual(args.at(-1), '-', 'the prompt goes through stdin only');
     assert.match(w.workspace + owner, / /, 'the test paths contain spaces');
     mkdirSync(join(owner, 'logs'), { recursive: true });
     const result = spawnSync('powershell', ['-NoLogo', '-NoProfile', '-File', w.path('codex.ps1'), ...args],
@@ -268,6 +268,20 @@ describe('Windows PowerShell shims', () => {
     const session = JSON.parse(readFileSync(w.path('codex.broker.json'), 'utf8'));
     assert.equal(session.status, 0, session.stderr);
     assert.equal(gitIn(w.workspace, 'log', '-1', '--format=%s'), 'Through the shim');
+  });
+
+  test('the runner starts Codex through an npm .ps1 shim and the prompt arrives on stdin', { skip: process.platform !== 'win32' }, () => {
+    writeFileSync(w.path('codex.ps1'), ['$node = "' + process.execPath + '"',
+      'if ($MyInvocation.ExpectingInput) { $input | & $node "$PSScriptRoot/codex.mjs" $args }',
+      'else { & $node "$PSScriptRoot/codex.mjs" $args }', 'exit $LASTEXITCODE', ''].join('\r\n'));
+    writeFileSync(w.path('codex.cmd'), '@echo off\r\n');
+    w.scenario();
+    const result = w.run(['--workspace', w.workspace, '--claude-cli', w.path('claude.mjs'), '--codex-cli', w.path('codex.cmd'),
+      '--task', 'task.md', '--start', 'codex']);
+    assert.equal(result.returncode, 0, result.stdout + result.stderr);
+    assert.ok(codexArgv().includes('exec'));
+    assert.match(readFileSync(w.path('codex.received.txt'), 'utf8'), /Continue only the approved task/);
+    assert.deepEqual(w.calls(), ['codex']);
   });
 
   test('PowerShell forwards the network and broker options', { skip: process.platform !== 'win32' }, () => {

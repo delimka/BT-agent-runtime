@@ -7,6 +7,18 @@ export function newProcessGroup(): SpawnOptions {
   return { detached: true, windowsHide: true };
 }
 
+/**
+ * newProcessGroup for `program`, except Windows PowerShell: started detached (no console) it exits 0 without
+ * running its script, so an npm .ps1 shim never starts the CLI. taskkill /T still stops its tree.
+ */
+export function processGroupFor(program: string): SpawnOptions {
+  const name = program.replaceAll('\\', '/').split('/').pop()!.toLowerCase();
+  if (process.platform === 'win32' && ['powershell.exe', 'pwsh.exe', 'powershell', 'pwsh'].includes(name)) {
+    return { windowsHide: true };
+  }
+  return newProcessGroup();
+}
+
 export function exited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
 }

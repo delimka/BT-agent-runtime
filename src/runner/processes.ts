@@ -6,7 +6,7 @@ import { closeSync, openSync, rmSync } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
 import { atomicWrite } from '../common/files.ts';
-import { exited, newProcessGroup, terminateTree } from '../common/processes.ts';
+import { exited, processGroupFor, terminateTree } from '../common/processes.ts';
 import { terminalOutcome } from './events.ts';
 import { DEFAULT_QUOTA_GRACE, STOP_FILE, USAGE_POLL_SECONDS } from './quota.ts';
 
@@ -67,7 +67,7 @@ export async function execute(command: string[], prompt: string, workspace: stri
   let child: ChildProcess;
   try {
     child = spawn(command[0]!, command.slice(1), { cwd: workspace, env: env ?? process.env, stdio: ['pipe', out, err],
-      ...newProcessGroup() });
+      ...processGroupFor(command[0]!) });
   } finally {
     closeSync(out);
     closeSync(err);

@@ -54,6 +54,13 @@ if (provider === 'codex' && args.includes('--trust')) {
   process.exit(2);
 }
 
+// codex exec reads the prompt from stdin when no prompt argument is given. A bare '-' is refused here because
+// Windows PowerShell -File rejects it when Codex is installed as an npm .ps1 shim.
+if (provider === 'codex' && args[0] === 'exec' && args.includes('-')) {
+  writeSync(2, "fake codex: no '-' prompt argument; the prompt comes from stdin\n");
+  process.exit(2);
+}
+
 const prompt = readFileSync(0, 'utf8');
 writeFileSync(provider + '.env.json', JSON.stringify({ TEMP: process.env.TEMP ?? null, TMP: process.env.TMP ?? null,
   TMPDIR: process.env.TMPDIR ?? null }));

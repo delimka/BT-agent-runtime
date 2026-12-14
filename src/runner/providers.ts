@@ -137,5 +137,7 @@ export function invocation(provider: Provider, command: string[], writeDirs: str
       ...(network === 'closed' ? CODEX_CLOSED_NETWORK : []), ...(options.codexExtra ?? [])];
   // --approve-for-me itself selects workspace-write; Codex refuses combining it with --sandbox.
   for (const path of writeDirs) result.push('--add-dir', path);
-  return provider === 'codex' ? [...result, '-'] : result;
+  // No prompt argument: `codex exec` reads the prompt from stdin, which the runner always pipes. A bare '-' would
+  // be refused by Windows PowerShell -File when Codex is an npm .ps1 shim.
+  return result;
 }
