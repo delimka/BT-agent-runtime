@@ -50,43 +50,96 @@ const refuseLock = (lockfile: string, reason: string): never => {
     'integrity hash are allowed.');
 };
 
-function underRegistry(lockfile: string, url: string, registry: string): void {
-  if (!url.startsWith(registry)) refuseLock(lockfile, 'resolves ' + quote(url) + ' outside the policy registry');
+/** URL prefixes a lockfile entry may resolve to; each ends with "/", so a sibling path never matches. */
+export function lockfileRegistries(registry: string, extra: string[], yarnClassic: boolean): string[] {
+  const slash = (url: string) => (url.endsWith('/') ? url : url + '/');
+  const result = [registry, ...extra].map(slash);
+  // Yarn classic writes its default mirror into yarn.lock; it serves the npm registry's packages.
+  if (yarnClassic && result.includes('https://registry.npmjs.org/')) result.push('https://registry.yarnpkg.com/');
+  return result;
+}
+
+function underRegistry(lockfile: string, url: string, registries: string[]): void {
+  if (!registries.some((prefix) => url.startsWith(prefix))) {
+    refuseLock(lockfile, 'resolves ' + quote(url) + ' outside the policy registry');
+  }
 }
 
 /** Blocks of a YAML-like lockfile: a header line at `indent` and the more indented lines under it. */
-function blocks(text: string, indent: number, within?: string): { header: string; body: string[] }[] {
+function blocks(text: string, indent: number): { header: string; body: string[] }[] {
   const result: { header: string; body: string[] }[] = [];
-  let active = within === undefined;
   const pad = ' '.repeat(indent);
   for (const line of text.replace(/\r\n?/g, '\n').split('\n')) {
-    if (within !== undefined && /^\S/.test(line)) {
-      active = line.startsWith(within + ':');
-      continue;
-    }
-    if (!active || line.trim() === '' || line.trimStart().startsWith('#')) continue;
+    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
     if (line.startsWith(pad) && !line.startsWith(pad + ' ')) result.push({ header: line.trim(), body: [] });
     else if (line.startsWith(pad + ' ') && result.length) result.at(-1)!.body.push(line.trim());
   }
   return result;
 }
 
-function checkPnpm(text: string, registry: string): void {
-  const lockfile = 'pnpm-lock.yaml';
-  for (const match of text.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s'",}]+/gi)) underRegistry(lockfile, match[0], registry);
-  for (const match of text.matchAll(/\btarball:\s*['"]?([^\s,'"}]+)/g)) underRegistry(lockfile, match[1]!, registry);
-  const source = /(?:^|[\s{,'"(@])(link|file|git|git\+[a-z]+|github|gitlab|bitbucket|workspace|portal|patch):/m.exec(text);
-  if (source) refuseLock(lockfile, 'has a ' + quote(source[1] + ':') + ' source');
-  const typed = /\b(?:type:\s*['"]?(?:git|directory)\b|directory:|repo:|path:)/.exec(text);
-  if (typed) refuseLock(lockfile, 'has a non-registry resolution ' + quote(typed[0]));
-  for (const entry of blocks(text, 2, 'packages')) {
-    if (!entry.body.some((line) => /\bintegrity:\s*\S/.test(line))) {
-      refuseLock(lockfile, 'entry ' + quote(entry.header.replace(/:$/, '')) + ' has no integrity hash');
+/** Each `packages:` entry of a pnpm lockfile with the fields of its `resolution` (flow or block form), or null. */
+export function pnpmResolutions(text: string): { key: string; fields: Record<string, string> | null }[] {
+  const entries: { key: string; fields: Record<string, string> | null }[] = [];
+  let section = '';
+  let block = -1; // Indent of a block-form resolution being read, or -1.
+  for (const line of text.replace(/\r\n?/g, '\n').split('\n')) {
+    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
+    if (/^\S/.test(line)) {
+      section = line.replace(/:.*$/, '');
+      continue;
     }
+    if (section !== 'packages') continue;
+    const current = entries.at(-1);
+    if (/^ {2}\S/.test(line)) {
+      entries.push({ key: line.trim().replace(/:$/, '').replace(/^['"]|['"]$/g, ''), fields: null });
+      block = -1;
+      continue;
+    }
+    if (current === undefined) continue;
+    const indent = line.length - line.trimStart().length;
+    if (block !== -1 && indent > block) {
+      const field = /^\s+([A-Za-z]+):\s*(.*?)\s*$/.exec(line);
+      if (field) current.fields![field[1]!] = field[2]!.replace(/^['"]|['"]$/g, '');
+      continue;
+    }
+    block = -1;
+    const resolution = /^ {4}resolution:\s*(.*?)\s*$/.exec(line);
+    if (!resolution) continue;
+    current.fields = {};
+    if (resolution[1] === '') {
+      block = 4;
+      continue;
+    }
+    const flow = /^\{(.*)\}$/.exec(resolution[1]!);
+    for (const part of (flow ? flow[1]! : resolution[1]!).split(',')) {
+      const field = /^\s*([A-Za-z]+):\s*(.*?)\s*$/.exec(part);
+      current.fields[field ? field[1]! : '?'] = field ? field[2]!.replace(/^['"]|['"]$/g, '') : part;
+    }
+  }
+  return entries;
+}
+
+function checkPnpm(text: string, registries: string[]): void {
+  const lockfile = 'pnpm-lock.yaml';
+  // Deprecation notices are free text; every other URL or source protocol names where a package comes from.
+  const data = text.replace(/\r\n?/g, '\n').split('\n').filter((line) => !/^\s*deprecated:/.test(line)).join('\n');
+  for (const match of data.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s'",}()]+/gi)) underRegistry(lockfile, match[0], registries);
+  // A protocol as a value (`version: link:../x`) or after a name in a key (`x@file:../x`); never a bare name.
+  const source = /(?::\s+['"]?|@)(link|file|git|git\+[a-z]+|github|gitlab|bitbucket|workspace|portal|patch):/.exec(data);
+  if (source) refuseLock(lockfile, 'has a ' + quote(source[1] + ':') + ' source');
+  for (const entry of pnpmResolutions(data)) {
+    const fields = entry.fields;
+    if (fields === null) refuseLock(lockfile, 'entry ' + quote(entry.key) + ' has no resolution');
+    const other = Object.keys(fields!).find((name) => name !== 'integrity' && name !== 'tarball');
+    if (other !== undefined) {
+      refuseLock(lockfile, 'entry ' + quote(entry.key) + ' has a non-registry resolution field ' + quote(other));
+    }
+    if (!fields!['integrity']) refuseLock(lockfile, 'entry ' + quote(entry.key) + ' has no integrity hash');
+    if (fields!['tarball'] !== undefined) underRegistry(lockfile, fields!['tarball'], registries);
   }
 }
 
-function checkNpm(text: string, registry: string): void {
+function checkNpm(text: string, registries: string[]): void {
   const lockfile = 'package-lock.json';
   let data: unknown;
   try {
@@ -97,10 +150,14 @@ function checkNpm(text: string, registry: string): void {
   if (!isRecord(data)) return refuseLock(lockfile, 'is not a JSON object');
   const entry = (key: string, value: unknown) => {
     if (!isRecord(value)) return refuseLock(lockfile, 'entry ' + quote(key) + ' is not an object');
-    if (value['inBundle'] === true || value['bundled'] === true) return; // Inside a registry tarball with integrity.
+    // npm unpacks a bundled entry from its parent's tarball and fetches it by itself only when the bundle lacks it
+    // or the root project is the bundler (arborist reify.js, `inDepBundle` and `#bundleMissing`). Without a source of
+    // its own such a fetch goes to the policy registry; with one, the usual rules apply.
+    const bundled = value['inBundle'] === true || value['bundled'] === true;
+    if (bundled && value['resolved'] === undefined && value['integrity'] === undefined) return;
     if (value['link'] === true) refuseLock(lockfile, 'entry ' + quote(key) + ' is a link');
     if (typeof value['resolved'] !== 'string') refuseLock(lockfile, 'entry ' + quote(key) + ' has no resolved URL');
-    underRegistry(lockfile, value['resolved'] as string, registry);
+    underRegistry(lockfile, value['resolved'] as string, registries);
     if (typeof value['integrity'] !== 'string' || !value['integrity']) {
       refuseLock(lockfile, 'entry ' + quote(key) + ' has no integrity hash');
     }
@@ -120,28 +177,32 @@ function checkNpm(text: string, registry: string): void {
   legacy(data['dependencies'], 'dependencies');
 }
 
-function checkYarnClassic(text: string, registry: string): void {
+function checkYarnClassic(text: string, registries: string[]): void {
   const lockfile = 'yarn.lock';
   for (const entry of blocks(text, 0)) {
     const resolved = entry.body.map((line) => /^resolved\s+"?([^"\s]+)"?$/.exec(line)).find(Boolean);
     if (!resolved) refuseLock(lockfile, 'entry ' + quote(entry.header) + ' has no resolved URL');
-    underRegistry(lockfile, resolved![1]!, registry);
+    underRegistry(lockfile, resolved![1]!, registries);
     if (!entry.body.some((line) => /^integrity\s+\S/.test(line))) {
       refuseLock(lockfile, 'entry ' + quote(entry.header) + ' has no integrity hash');
     }
   }
 }
 
+const VERSION_TEXT = EXACT_VERSION.source.slice(1, -1);
+// Yarn's own compatibility patches (typescript, resolve, fsevents), applied to a registry package.
+const BUILTIN_PATCH = new RegExp('^(@?[^@]+)@patch:\\1@npm%3A' + VERSION_TEXT + '#optional!builtin<compat/[a-z-]+>' +
+  '(?:::version=' + VERSION_TEXT + '&hash=[0-9a-f]+)?$');
+
 function checkYarnBerry(text: string): void {
   const lockfile = 'yarn.lock';
-  const builtinPatch = /^(@?[^@]+)@patch:\1@npm%3A[^#]+#optional!builtin<compat\/[a-z-]+>$/;
   for (const entry of blocks(text, 0)) {
     if (entry.header.startsWith('__metadata')) continue;
     const resolution = entry.body.map((line) => /^resolution:\s*"?([^"]+)"?$/.exec(line)).find(Boolean)?.[1];
     if (resolution === undefined) refuseLock(lockfile, 'entry ' + quote(entry.header) + ' has no resolution');
     if (/^@?[^@]+@workspace:\.$/.test(resolution!)) continue; // The project itself.
     const registryPackage = /^@?[^@]+@npm:(.+)$/.exec(resolution!);
-    if (!(registryPackage && EXACT_VERSION.test(registryPackage[1]!)) && !builtinPatch.test(resolution!)) {
+    if (!(registryPackage && EXACT_VERSION.test(registryPackage[1]!)) && !BUILTIN_PATCH.test(resolution!)) {
       refuseLock(lockfile, 'entry ' + quote(entry.header) + ' resolves to ' + quote(resolution));
     }
     if (!entry.body.some((line) => /^checksum:\s*\S/.test(line))) {
@@ -150,11 +211,15 @@ function checkYarnBerry(text: string): void {
   }
 }
 
-/** Refuse a lockfile with an entry that does not come from the policy registry with an integrity hash. */
-export function checkLockfileSources(lockfile: string, text: string, registry: string, yarnClassic: boolean): void {
-  if (lockfile === 'pnpm-lock.yaml') checkPnpm(text, registry);
-  else if (lockfile === 'package-lock.json') checkNpm(text, registry);
-  else if (yarnClassic) checkYarnClassic(text, registry);
+/**
+ * Refuse a lockfile with an entry that does not come from an allowed registry with an integrity hash. Yarn Berry
+ * lockfiles hold no URLs (`npm:` resolutions use the registry passed on the command line), so `registries` is
+ * not used for them.
+ */
+export function checkLockfileSources(lockfile: string, text: string, registries: string[], yarnClassic: boolean): void {
+  if (lockfile === 'pnpm-lock.yaml') checkPnpm(text, registries);
+  else if (lockfile === 'package-lock.json') checkNpm(text, registries);
+  else if (yarnClassic) checkYarnClassic(text, registries);
   else checkYarnBerry(text);
 }
 

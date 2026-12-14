@@ -12,7 +12,7 @@ import {
 import { checkPathLinks } from './paths.ts';
 import type { DependencyPolicy, PackageManager } from './policy.ts';
 import { runChild, tailOf } from './process.ts';
-import { checkInstallPaths, checkLockfileSources, checkManifestSpecs, EXACT_VERSION } from './sources.ts';
+import { checkInstallPaths, checkLockfileSources, checkManifestSpecs, EXACT_VERSION, lockfileRegistries } from './sources.ts';
 
 const NAME = /^(?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*$/;
 export const LOCKFILES: Record<string, PackageManager> = {
@@ -24,8 +24,9 @@ const OTHER_LOCKFILES = ['npm-shrinkwrap.json', 'bun.lockb', 'bun.lock'];
 export const CONFIG_PATHS = ['.npmrc', '.pnpmfile.cjs', 'pnpm-workspace.yaml', '.yarnrc', '.yarnrc.yml', '.yarn/plugins',
   '.yarn/releases', '.yarn/patches'];
 // package.json fields that configure installs or run code during them; must equal the base ref.
+// devEngines: pnpm 10 can download the runtime it names.
 export const MANIFEST_FIELDS = ['packageManager', 'pnpm', 'overrides', 'resolutions', 'workspaces', 'dependenciesMeta',
-  'trustedDependencies', 'bundleDependencies', 'bundledDependencies'];
+  'trustedDependencies', 'bundleDependencies', 'bundledDependencies', 'devEngines'];
 const LIFECYCLE_SCRIPTS = ['preinstall', 'install', 'postinstall', 'preprepare', 'prepare', 'postprepare', 'prepublish',
   'dependencies'];
 export const NOTES = ['Install scripts never run (--ignore-scripts or skip-build); packages that need install or build ' +
@@ -247,7 +248,8 @@ export async function addDependency(context: Context, policy: DependencyPolicy, 
   const lockPath = join(context.repository, detected.lockfile);
   const lockBefore = readOrNull(lockPath);
   const yarnClassic = detected.major === 1;
-  if (lockBefore !== null) checkLockfileSources(detected.lockfile, lockBefore.toString('utf8'), policy.registry, yarnClassic);
+  const registries = lockfileRegistries(policy.registry, policy.lockfileRegistries, yarnClassic);
+  if (lockBefore !== null) checkLockfileSources(detected.lockfile, lockBefore.toString('utf8'), registries, yarnClassic);
   const restore = () => {
     // A link planted while the package manager ran must not redirect the owner-side write.
     checkPathLinks(context.repository, 'package.json');
@@ -302,7 +304,7 @@ export async function addDependency(context: Context, policy: DependencyPolicy, 
       throw new Refusal('LOCKFILE_MISMATCH', 'The install left no ' + detected.lockfile + '; package.json was restored.');
     }
     // Checked before the confirming install, which fetches whatever the lockfile names.
-    checkLockfileSources(detected.lockfile, lockAdded.toString('utf8'), policy.registry, yarnClassic);
+    checkLockfileSources(detected.lockfile, lockAdded.toString('utf8'), registries, yarnClassic);
   });
   await step(plan.confirm, 'confirm.log', 'LOCKFILE_MISMATCH');
   const manifestAfter = readFileSync(manifestPath);

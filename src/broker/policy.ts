@@ -23,7 +23,7 @@ const TOP_FIELDS = new Set(['schema', 'version', 'repositories', 'branch_pattern
   'git_config', 'git_dir_hooks', 'environment', 'author', 'tools']);
 const TOOL_FIELDS: Record<ToolName, Set<string>> = {
   commit_task_branch: new Set(['timeout_seconds']),
-  add_dependency: new Set(['timeout_seconds', 'registry', 'commands']),
+  add_dependency: new Set(['timeout_seconds', 'registry', 'lockfile_registries', 'commands']),
   run_trusted_checks: new Set(['timeout_seconds']),
 };
 const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
@@ -39,7 +39,8 @@ export interface ToolPolicy {
 }
 
 export interface DependencyPolicy extends ToolPolicy {
-  registry: string;
+  registry: string; // The registry every install uses, from the command line.
+  lockfileRegistries: string[]; // Further registry URLs a lockfile entry may already resolve to.
   commands: Partial<Record<PackageManager, string[]>>; // argv prefix per manager; default: the name on PATH.
 }
 
@@ -128,16 +129,25 @@ function parseTools(value: JsonValue | undefined): Policy['tools'] {
       tools[name] = { timeoutSeconds: timeout(raw, name) };
       continue;
     }
-    const registry = text(raw['registry'], 'add_dependency registry', 2048);
-    let url: URL;
-    try {
-      url = new URL(registry);
-    } catch {
-      throw new PolicyError('add_dependency registry must be an absolute https URL.');
+    const registryUrl = (value: JsonValue | undefined, what: string): string => {
+      const registry = text(value, what, 2048);
+      let url: URL;
+      try {
+        url = new URL(registry);
+      } catch {
+        throw new PolicyError(what + ' must be an absolute https URL.');
+      }
+      if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+        throw new PolicyError(what + ' must be an https URL without credentials, query or fragment.');
+      }
+      return url.href;
+    };
+    const registry = registryUrl(raw['registry'], 'add_dependency registry');
+    const rawExtra = raw['lockfile_registries'] ?? [];
+    if (!Array.isArray(rawExtra) || rawExtra.length > 16) {
+      throw new PolicyError('add_dependency lockfile_registries must be a list of at most 16 URLs.');
     }
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
-      throw new PolicyError('add_dependency registry must be an https URL without credentials, query or fragment.');
-    }
+    const lockfileRegistries = rawExtra.map((value) => registryUrl(value, 'add_dependency lockfile_registries entry'));
     const commands: Partial<Record<PackageManager, string[]>> = {};
     const rawCommands = raw['commands'] ?? {};
     if (!isObject(rawCommands)) throw new PolicyError('add_dependency commands must be an object.');
@@ -154,7 +164,7 @@ function parseTools(value: JsonValue | undefined): Policy['tools'] {
       }
       commands[manager as PackageManager] = argv as string[];
     }
-    tools.add_dependency = { timeoutSeconds: timeout(raw, name), registry: url.href, commands };
+    tools.add_dependency = { timeoutSeconds: timeout(raw, name), registry, lockfileRegistries, commands };
   }
   return tools;
 }

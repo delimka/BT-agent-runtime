@@ -228,9 +228,14 @@ model: [docs/plans/mcp-capability-broker.md](../docs/plans/mcp-capability-broker
   exact value, and active hooks in the Git directory unless `git_dir_hooks` lists their sha256. The author is
   the policy `author` or the owner's global Git identity.
 - `add_dependency(name, exact_version, dev?)`: pnpm, npm or Yarn, from `packageManager` and the lockfile
-  (anything ambiguous is refused). Exact versions only, the policy registry, install scripts disabled except
-  pnpm packages already in the base ref's `onlyBuiltDependencies`. Package-manager config files and install
-  fields of `package.json` must equal the base ref. A failure restores `package.json` and the lockfile byte for
+  (anything ambiguous is refused). Exact versions only, the policy registry, install scripts always disabled
+  (packages that need build scripts are out of scope). Package-manager config files and install fields of
+  `package.json` (including `devEngines`) must equal the base ref. Every dependency spec, `overrides`,
+  `resolutions` and `pnpm.overrides` value must be an exact version, so `peerDependencies` ranges (`^18`),
+  `catalog:`, `workspace:`, Git, file, link and URL specs are refused. Every lockfile entry must resolve under the
+  policy `registry` or a `lockfile_registries` URL (prefix ending at `/`) with an integrity hash; Yarn classic's
+  `registry.yarnpkg.com` mirror counts when the registry is `https://registry.npmjs.org/`. Links at the install
+  folders and directly in `node_modules` are refused. A failure restores `package.json` and the lockfile byte for
   byte (not `node_modules`). Returns both diffs and lists unrelated lockfile changes without refusing them.
   `commands` in the policy can name each manager's argv prefix; otherwise the name is found on `PATH`.
 - `run_trusted_checks()`: opt-in; runs the `--verify-manifest` checks once and reports outcomes. Advisory: the

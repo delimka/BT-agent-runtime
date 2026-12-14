@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { sha256 } from '../src/common/digest.ts';
 import { lockEntries, otherPackagesChanged } from '../src/broker/dependency.ts';
-import { checkLockfileSources } from '../src/broker/sources.ts';
+import { checkLockfileSources, lockfileRegistries, pnpmResolutions } from '../src/broker/sources.ts';
 import { checkPathSyntax } from '../src/broker/paths.ts';
 import { loadPolicy, parsePolicy, PolicyError } from '../src/broker/policy.ts';
 import { buildContext } from '../src/broker/main.ts';
@@ -16,6 +17,7 @@ import { Broker, capOutput } from '../src/broker/server.ts';
 import { argvOf, BRANCH, BrokerRepo, call, CHECK_SCRIPT, refused, session } from './broker-helpers.ts';
 
 const WINDOWS = process.platform === 'win32';
+const fixture = (name: string) => readFileSync(fileURLToPath(new URL('./fixtures/lockfiles/' + name, import.meta.url)), 'utf8');
 let r: BrokerRepo;
 beforeEach(() => { r = new BrokerRepo(); });
 afterEach(() => r.cleanup());
@@ -134,6 +136,9 @@ describe('policy and start-up', () => {
       [{ ...base, tools: { add_dependency: { registry: 'http://registry.example.invalid/' } } }, /https/],
       [{ ...base, tools: { add_dependency: { registry: 'https://u:p@registry.example.invalid/' } } }, /credentials/],
       [{ ...base, tools: { add_dependency: { registry: 'https://r.example.invalid/', commands: { pnpm: ['pnpm'] } } } }, /absolute/],
+      [{ ...base, tools: { add_dependency: { registry: 'https://r.example.invalid/',
+        lockfile_registries: ['http://m.example.invalid/'] } } }, /lockfile_registries entry must be an https URL/],
+      [{ ...base, tools: { add_dependency: { registry: 'https://r.example.invalid/', lockfile_registries: 'x' } } }, /list/],
       [{ ...base, git_dir_hooks: { 'pre-commit': 'abc' } }, /sha256/],
     ];
     for (const [value, pattern] of bad) {
@@ -537,31 +542,89 @@ describe('add_dependency', () => {
 
   test('npm and Yarn lockfile entries must come from the policy registry with integrity', () => {
     const registry = 'https://registry.example.invalid/';
+    const registries = [registry];
     const npm = (entry: object) => JSON.stringify({ packages: { '': {}, 'node_modules/a': entry } });
     checkLockfileSources('package-lock.json', npm({ resolved: registry + 'a/-/a-1.0.0.tgz', integrity: 'sha512-x' }),
-      registry, false);
+      registries, false);
     for (const entry of [{ resolved: 'https://evil.example.invalid/a.tgz', integrity: 'sha512-x' },
       { resolved: registry + 'a.tgz' }, { link: true, resolved: registry }, { resolved: 'file:../a', integrity: 'x' }]) {
-      assert.throws(() => checkLockfileSources('package-lock.json', npm(entry), registry, false), /LOCKFILE|registry|integrity|link/);
+      assert.throws(() => checkLockfileSources('package-lock.json', npm(entry), registries, false), /LOCKFILE|registry|integrity|link/);
     }
     assert.throws(() => checkLockfileSources('package-lock.json', JSON.stringify({ dependencies: { a: { version: '1.0.0',
-      resolved: 'git+https://x.invalid/a.git', integrity: 'x' } } }), registry, false));
+      resolved: 'git+https://x.invalid/a.git', integrity: 'x' } } }), registries, false));
     const classic = (resolved: string, integrity = '  integrity sha512-x\n') =>
       '# yarn lockfile v1\n\na@^1.0.0:\n  version "1.0.0"\n  resolved "' + resolved + '"\n' + integrity;
-    checkLockfileSources('yarn.lock', classic(registry + 'a/-/a-1.0.0.tgz'), registry, true);
-    assert.throws(() => checkLockfileSources('yarn.lock', classic('https://evil.example.invalid/a.tgz'), registry, true));
-    assert.throws(() => checkLockfileSources('yarn.lock', classic(registry + 'a.tgz', ''), registry, true));
+    checkLockfileSources('yarn.lock', classic(registry + 'a/-/a-1.0.0.tgz'), registries, true);
+    assert.throws(() => checkLockfileSources('yarn.lock', classic('https://evil.example.invalid/a.tgz'), registries, true));
+    assert.throws(() => checkLockfileSources('yarn.lock', classic(registry + 'a.tgz', ''), registries, true));
     const berry = (resolution: string, checksum = '  checksum: 10c0/x\n') => '__metadata:\n  version: 8\n\n' +
       '"fixture@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "fixture@workspace:."\n\n' +
       '"a@npm:1.0.0":\n  version: 1.0.0\n  resolution: "' + resolution + '"\n' + checksum;
-    checkLockfileSources('yarn.lock', berry('a@npm:1.0.0'), registry, false);
+    checkLockfileSources('yarn.lock', berry('a@npm:1.0.0'), registries, false);
     checkLockfileSources('yarn.lock', berry('typescript@patch:typescript@npm%3A5.4.5#optional!builtin<compat/typescript>'),
-      registry, false);
+      registries, false);
     for (const bad of ['a@https://evil.example.invalid/a.tgz', 'a@git+https://x.invalid/a.git#commit=1', 'a@file:../a',
       'a@npm:^1.0.0', 'a@patch:a@npm%3A1.0.0#./evil.patch', 'a@workspace:packages/a']) {
-      assert.throws(() => checkLockfileSources('yarn.lock', berry(bad), registry, false), /yarn.lock/, bad);
+      assert.throws(() => checkLockfileSources('yarn.lock', berry(bad), registries, false), /yarn.lock/, bad);
     }
-    assert.throws(() => checkLockfileSources('yarn.lock', berry('a@npm:1.0.0', ''), registry, false));
+    assert.throws(() => checkLockfileSources('yarn.lock', berry('a@npm:1.0.0', ''), registries, false));
+  });
+
+  test('real lockfiles of every manager pass, and sources planted into them are refused', () => {
+    // pnpm: trimmed from the public bt-expo-starter pnpm-lock.yaml (lockfile v9), kept with the jest-toolchain names
+    // that end in "path" or "directory". npm 11.7.0, Yarn 1.22.22 and Yarn 4.12.0 generated the others for the same
+    // five dependencies (Yarn 4 with typescript for its built-in patch), scripts off.
+    const npmjs = 'https://registry.npmjs.org/';
+    const pnpm = fixture('pnpm-lock.yaml');
+    for (const name of ['normalize-path', 'npm-run-path', 'locate-path', 'require-directory']) {
+      assert.match(pnpm, new RegExp('^\\s+' + name + ':', 'm'), name);
+    }
+    assert.match(pnpm, /^\s+deprecated: /m);
+    checkLockfileSources('pnpm-lock.yaml', pnpm, lockfileRegistries(npmjs, [], false), false);
+    assert.ok(pnpmResolutions(pnpm).length > 10);
+    const plants = ['  evil@1.0.0:\n    resolution: {integrity: sha512-x, tarball: https://evil.example.invalid/e.tgz}\n',
+      '  evil@1.0.0:\n    resolution: {commit: abc, repo: https://registry.npmjs.org/x.git, type: git}\n',
+      '  evil@1.0.0:\n    resolution: {directory: ../evil, type: directory}\n',
+      '  evil@1.0.0:\n    resolution:\n      integrity: sha512-x\n      path: ../evil\n',
+      '  evil@1.0.0:\n    engines: {node: x}\n', '  evil@file:../evil:\n    resolution: {integrity: sha512-x}\n'];
+    for (const plant of plants) {
+      const planted = pnpm.replace('\npackages:\n\n', '\npackages:\n\n' + plant + '\n');
+      assert.notEqual(planted, pnpm);
+      assert.throws(() => checkLockfileSources('pnpm-lock.yaml', planted, [npmjs], false), /pnpm-lock\.yaml/, plant);
+    }
+    const npm = fixture('package-lock.json');
+    checkLockfileSources('package-lock.json', npm, lockfileRegistries(npmjs, [], false), false);
+    assert.throws(() => checkLockfileSources('package-lock.json', npm, lockfileRegistries('https://mirror.example.invalid/', [],
+      false), false), /outside the policy registry/);
+    checkLockfileSources('package-lock.json', npm, lockfileRegistries('https://mirror.example.invalid/', [npmjs], false), false);
+    const classic = fixture('yarn-classic.lock');
+    assert.match(classic, /registry\.yarnpkg\.com/);
+    checkLockfileSources('yarn.lock', classic, lockfileRegistries(npmjs, [], true), true);
+    assert.throws(() => checkLockfileSources('yarn.lock', classic, lockfileRegistries('https://mirror.example.invalid/', [],
+      true), true), /outside the policy registry/);
+    const berry = fixture('yarn-berry.lock');
+    assert.match(berry, /typescript@patch:.*::version=/);
+    checkLockfileSources('yarn.lock', berry, [npmjs], false);
+    assert.throws(() => checkLockfileSources('yarn.lock', berry.replace('resolution: "js-tokens@npm:4.0.0"',
+      'resolution: "js-tokens@https://evil.example.invalid/j.tgz"'), [npmjs], false), /yarn\.lock/);
+  });
+
+  test('registry prefixes end at a path boundary, and bundled npm entries with a source are checked', () => {
+    const registries = lockfileRegistries('https://host.example.invalid/npm', ['https://extra.example.invalid/r/'], false);
+    assert.deepEqual(registries, ['https://host.example.invalid/npm/', 'https://extra.example.invalid/r/']);
+    const npm = (entry: object) => JSON.stringify({ packages: { '': {}, 'node_modules/a': entry } });
+    for (const resolved of ['https://host.example.invalid/npm/a/-/a-1.0.0.tgz', 'https://extra.example.invalid/r/a.tgz']) {
+      checkLockfileSources('package-lock.json', npm({ resolved, integrity: 'sha512-x' }), registries, false);
+    }
+    assert.throws(() => checkLockfileSources('package-lock.json', npm({ resolved: 'https://host.example.invalid/npm-evil/a.tgz',
+      integrity: 'sha512-x' }), registries, false), /outside the policy registry/);
+    assert.deepEqual(lockfileRegistries('https://registry.npmjs.org/', [], false), ['https://registry.npmjs.org/']);
+    // Bundled: no source of its own is fine; a source of its own follows the usual rules (npm can fetch it).
+    checkLockfileSources('package-lock.json', npm({ version: '1.0.0', inBundle: true }), registries, false);
+    assert.throws(() => checkLockfileSources('package-lock.json', npm({ inBundle: true,
+      resolved: 'https://evil.example.invalid/a.tgz', integrity: 'sha512-x' }), registries, false), /outside/);
+    assert.throws(() => checkLockfileSources('package-lock.json', npm({ inBundle: true,
+      resolved: 'https://host.example.invalid/npm/a.tgz' }), registries, false), /integrity/);
   });
 
   test('node_modules, stores and install state that are links are refused', async () => {
