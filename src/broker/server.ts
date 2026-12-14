@@ -47,8 +47,9 @@ const TOOLS: Record<ToolName, { description: string; inputSchema: object; fields
     fields: { paths: { type: 'array', required: true }, message: { type: 'string', required: true }, request_id: { type: 'string' } },
   },
   add_dependency: {
-    description: 'Add one npm package at an exact version with the project package manager, scripts disabled. ' +
-      'Does not commit. Returns the package.json and lockfile diffs.',
+    description: 'Add one npm package at an exact version from the policy registry with the project package manager. ' +
+      'Install scripts never run, so packages that need build scripts are out of scope. Does not commit. Returns the ' +
+      'package.json and lockfile diffs against the working tree before the call.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['name', 'exact_version'],
       properties: {

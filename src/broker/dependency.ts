@@ -12,9 +12,9 @@ import {
 import { checkPathLinks } from './paths.ts';
 import type { DependencyPolicy, PackageManager } from './policy.ts';
 import { runChild, tailOf } from './process.ts';
+import { checkInstallPaths, checkLockfileSources, checkManifestSpecs, EXACT_VERSION } from './sources.ts';
 
 const NAME = /^(?:@[a-z0-9~][a-z0-9._~-]*\/)?[a-z0-9~][a-z0-9._~-]*$/;
-const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 export const LOCKFILES: Record<string, PackageManager> = {
   'pnpm-lock.yaml': 'pnpm', 'package-lock.json': 'npm', 'yarn.lock': 'yarn',
 };
@@ -28,6 +28,8 @@ export const MANIFEST_FIELDS = ['packageManager', 'pnpm', 'overrides', 'resoluti
   'trustedDependencies', 'bundleDependencies', 'bundledDependencies'];
 const LIFECYCLE_SCRIPTS = ['preinstall', 'install', 'postinstall', 'preprepare', 'prepare', 'postprepare', 'prepublish',
   'dependencies'];
+export const NOTES = ['Install scripts never run (--ignore-scripts or skip-build); packages that need install or build ' +
+  'scripts are out of scope for this tool.', 'The diffs compare with the working tree before this call, not with HEAD.'];
 const OUTPUT_TAIL_BYTES = 4096;
 
 export interface DependencyArguments {
@@ -85,43 +87,14 @@ export function detectManager(packageJson: Record<string, unknown>, present: str
   return { manager, major: null, lockfile: locks[0]! };
 }
 
-/** Package names whose install scripts the base ref already allows (pnpm onlyBuiltDependencies). */
-export function allowedBuilds(basePackageJson: Record<string, unknown>, baseWorkspaceYaml: string | null): Set<string> {
-  const allowed = new Set<string>();
-  const pnpm = basePackageJson['pnpm'];
-  if (isRecord(pnpm) && Array.isArray(pnpm['onlyBuiltDependencies'])) {
-    for (const item of pnpm['onlyBuiltDependencies']) if (typeof item === 'string') allowed.add(item);
-  }
-  if (baseWorkspaceYaml !== null) {
-    const lines = baseWorkspaceYaml.replace(/\r\n?/g, '\n').split('\n');
-    const start = lines.findIndex((line) => /^onlyBuiltDependencies:/.test(line));
-    if (start !== -1) {
-      const inline = /^onlyBuiltDependencies:\s*\[(.*)\]\s*$/.exec(lines[start]!);
-      const items = inline ? inline[1]!.split(',') : [];
-      if (!inline) {
-        for (const line of lines.slice(start + 1)) {
-          const item = /^\s+-\s+(.+?)\s*$/.exec(line);
-          if (!item) break;
-          items.push(item[1]!);
-        }
-      }
-      for (const item of items) {
-        const name = item.trim().replace(/^['"]|['"]$/g, '');
-        if (name) allowed.add(name);
-      }
-    }
-  }
-  return allowed;
-}
-
-/** The commands for one manager: add the package, then confirm the lockfile without changing it. */
-export function commands(detected: Detected, prefix: string[], spec: string, dev: boolean, registry: string,
-  allowScripts: boolean): { add: string[]; confirm: string[]; env: Record<string, string> } {
+/** The commands for one manager: add the package, then confirm the lockfile without changing it. Scripts never run. */
+export function commands(detected: Detected, prefix: string[], spec: string, dev: boolean,
+  registry: string): { add: string[]; confirm: string[]; env: Record<string, string> } {
   const save = dev ? ['--save-dev'] : [];
   switch (detected.manager) {
     case 'pnpm':
       return {
-        add: [...prefix, 'add', '--save-exact', ...save, ...(allowScripts ? [] : ['--ignore-scripts']), '--registry=' + registry, spec],
+        add: [...prefix, 'add', '--save-exact', ...save, '--ignore-scripts', '--registry=' + registry, spec],
         confirm: [...prefix, 'install', '--frozen-lockfile', '--ignore-scripts', '--registry=' + registry], env: {},
       };
     case 'npm':
@@ -235,7 +208,7 @@ export async function addDependency(context: Context, policy: DependencyPolicy, 
     throw new Refusal('PACKAGE_NAME_INVALID', 'name must be an npm package name (lower case, optional @scope/): ' +
       quote(args.name) + '.');
   }
-  if (!VERSION.test(args.exact_version)) {
+  if (!EXACT_VERSION.test(args.exact_version)) {
     throw new Refusal('VERSION_NOT_EXACT', 'exact_version must be a full version such as 1.2.3, not a range, tag, ' +
       'URL or alias: ' + quote(args.exact_version) + '.');
   }
@@ -243,21 +216,23 @@ export async function addDependency(context: Context, policy: DependencyPolicy, 
   checkBranch(context);
   checkNoOperation(context);
   checkUnchangedFromBase(context, context.policy.protectedPaths, 'PROTECTED_PATH_CHANGED');
-  checkPathLinks(context.repository, 'package.json');
+  // The package manager runs outside the sandbox: nothing it reads or writes may be a link out of the repository.
+  const managed = ['package.json', ...Object.keys(LOCKFILES), ...OTHER_LOCKFILES];
+  for (const path of [...managed, ...CONFIG_PATHS]) checkPathLinks(context.repository, path);
+  checkInstallPaths(context.repository);
   const manifestPath = join(context.repository, 'package.json');
   if (!existsSync(manifestPath)) throw new Refusal('PACKAGE_JSON_INVALID', 'The repository has no package.json.');
   const manifestBefore = readFileSync(manifestPath);
   const packageJson = readJson(manifestBefore.toString('utf8'), 'package.json');
   const present = [...Object.keys(LOCKFILES), ...OTHER_LOCKFILES].filter((name) => existsSync(join(context.repository, name)));
   const detected = detectManager(packageJson, present);
-  checkPathLinks(context.repository, detected.lockfile);
   checkUnchangedFromBase(context, CONFIG_PATHS, 'PACKAGE_CONFIG_CHANGED');
   const baseText = show(context, 'package.json');
   if (baseText === null) throw new Refusal('PACKAGE_CONFIG_CHANGED', 'package.json is not in the base ref.');
   const base = readJson(baseText, 'package.json in the base ref');
   const scripts = (value: Record<string, unknown>) => {
     const all = isRecord(value['scripts']) ? value['scripts'] : {};
-    return Object.fromEntries(LIFECYCLE_SCRIPTS.filter((key) => key in all).map((key) => [key, all[key]]));
+    return Object.fromEntries(LIFECYCLE_SCRIPTS.filter((key) => Object.hasOwn(all, key)).map((key) => [key, all[key]]));
   };
   for (const field of [...MANIFEST_FIELDS, 'scripts']) {
     const current = field === 'scripts' ? scripts(packageJson) : packageJson[field] ?? null;
@@ -267,18 +242,31 @@ export async function addDependency(context: Context, policy: DependencyPolicy, 
         quote(field) + ' differs') + ' from the base ref ' + quote(context.policy.baseRef) + '.');
     }
   }
-  const allowScripts = detected.manager === 'pnpm' &&
-    allowedBuilds(base, show(context, 'pnpm-workspace.yaml')).has(args.name);
+  // Content checks, whatever the base ref holds: the package manager fetches what these files name.
+  checkManifestSpecs(packageJson);
   const lockPath = join(context.repository, detected.lockfile);
   const lockBefore = readOrNull(lockPath);
+  const yarnClassic = detected.major === 1;
+  if (lockBefore !== null) checkLockfileSources(detected.lockfile, lockBefore.toString('utf8'), policy.registry, yarnClassic);
   const restore = () => {
+    // A link planted while the package manager ran must not redirect the owner-side write.
+    checkPathLinks(context.repository, 'package.json');
+    checkPathLinks(context.repository, detected.lockfile);
     writeFileSync(manifestPath, manifestBefore);
     if (lockBefore === null) rmSync(lockPath, { force: true });
     else writeFileSync(lockPath, lockBefore);
   };
+  const guarded = (check: () => void) => {
+    try {
+      check();
+    } catch (error) {
+      restore();
+      throw error;
+    }
+  };
   const spec = args.name + '@' + args.exact_version;
   const plan = commands(detected, policy.commands[detected.manager] ?? [detected.manager], spec, args.dev === true,
-    policy.registry, allowScripts);
+    policy.registry);
   const env = { ...context.env, ...plan.env };
   const deadline = performance.now() + policy.timeoutSeconds * 1000;
   const step = async (argv: string[], log: string, failure: string) => {
@@ -298,19 +286,24 @@ export async function addDependency(context: Context, policy: DependencyPolicy, 
   };
   copyFileSync(manifestPath, join(callDir, 'package.json.original'));
   await step(plan.add, 'add.log', 'RESOLUTION_FAILED');
-  let saved: Record<string, unknown>;
-  try {
+  let saved: Record<string, unknown> = {};
+  guarded(() => {
+    checkPathLinks(context.repository, 'package.json');
+    checkPathLinks(context.repository, detected.lockfile);
     saved = readJson(readFileSync(manifestPath, 'utf8'), 'package.json after the install');
-  } catch (error) {
-    restore();
-    throw error;
-  }
-  const section = saved[args.dev ? 'devDependencies' : 'dependencies'];
-  if (!isRecord(section) || section[args.name] !== args.exact_version) {
-    restore();
-    throw new Refusal('RESOLUTION_FAILED', 'package.json does not list ' + quote(spec) + ' exactly after the install; ' +
-      'package.json and the lockfile were restored.');
-  }
+    const section = saved[args.dev ? 'devDependencies' : 'dependencies'];
+    if (!isRecord(section) || section[args.name] !== args.exact_version) {
+      throw new Refusal('RESOLUTION_FAILED', 'package.json does not list ' + quote(spec) + ' exactly after the install; ' +
+        'package.json and the lockfile were restored.');
+    }
+    checkManifestSpecs(saved);
+    const lockAdded = readOrNull(lockPath);
+    if (lockAdded === null) {
+      throw new Refusal('LOCKFILE_MISMATCH', 'The install left no ' + detected.lockfile + '; package.json was restored.');
+    }
+    // Checked before the confirming install, which fetches whatever the lockfile names.
+    checkLockfileSources(detected.lockfile, lockAdded.toString('utf8'), policy.registry, yarnClassic);
+  });
   await step(plan.confirm, 'confirm.log', 'LOCKFILE_MISMATCH');
   const manifestAfter = readFileSync(manifestPath);
   const lockAfter = readOrNull(lockPath);
@@ -320,7 +313,7 @@ export async function addDependency(context: Context, policy: DependencyPolicy, 
   }
   return {
     package: args.name, version: args.exact_version, dev: args.dev === true, package_manager: detected.manager,
-    install_scripts: allowScripts ? 'allowed by the base ref' : 'disabled',
+    install_scripts: 'disabled', notes: NOTES,
     manifest_diff: diff(context, callDir, 'package.json', manifestBefore, manifestAfter),
     lockfile_diff: diff(context, callDir, detected.lockfile, lockBefore, lockAfter),
     other_packages_changed: otherPackagesChanged(lockEntries(detected.lockfile, lockBefore?.toString('utf8') ?? null),

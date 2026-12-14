@@ -2,11 +2,12 @@
 // Temporary Git repositories and a fake package manager; no network and no model.
 
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { sha256 } from '../src/common/digest.ts';
 import { lockEntries, otherPackagesChanged } from '../src/broker/dependency.ts';
+import { checkLockfileSources } from '../src/broker/sources.ts';
 import { checkPathSyntax } from '../src/broker/paths.ts';
 import { loadPolicy, parsePolicy, PolicyError } from '../src/broker/policy.ts';
 import { buildContext } from '../src/broker/main.ts';
@@ -436,19 +437,113 @@ describe('add_dependency', () => {
     assert.equal(result.isError, false, JSON.stringify(result.body));
   });
 
-  test('install scripts run only for packages the base ref already allows', async () => {
+  test('install scripts never run, even for a package the base ref allows to build', async () => {
     r.git('checkout', '-q', 'main');
+    const manifest = JSON.parse(r.read('package.json'));
+    r.write('package.json', JSON.stringify({ ...manifest, pnpm: { onlyBuiltDependencies: ['esbuild'] },
+      scripts: { postinstall: 'node scripts/post.js' } }));
     r.write('pnpm-workspace.yaml', 'onlyBuiltDependencies:\n  - esbuild\n');
     r.commitAll('Allow esbuild builds');
     r.baseCommit = r.out('rev-parse', 'HEAD');
     r.git('checkout', '-q', '-B', BRANCH);
-    let result = await add(r.broker(), { name: 'esbuild', exact_version: '0.24.0' });
+    const result = await add(r.broker(), { name: 'esbuild', exact_version: '0.24.0' });
     assert.equal(result.isError, false, JSON.stringify(result.body));
-    assert.ok(!r.pmCalls()[0]!.args.includes('--ignore-scripts'));
-    assert.equal(result.body['install_scripts'], 'allowed by the base ref');
-    result = await add(r.broker(), { name: 'sharp', exact_version: '0.33.0' });
+    for (const call of r.pmCalls()) assert.ok(call.args.includes('--ignore-scripts'), call.args.join(' '));
+    assert.equal(result.body['install_scripts'], 'disabled');
+    assert.match(JSON.stringify(result.body['notes']), /out of scope.*not with HEAD/);
+  });
+
+  test('dependency specs that are not exact registry versions are refused, whatever the base ref holds', async () => {
+    const manifest = JSON.parse(r.read('package.json'));
+    const planted: object[] = [
+      { dependencies: { ...manifest.dependencies, evil: 'https://evil.example.invalid/evil.tgz' } },
+      { dependencies: { ...manifest.dependencies, evil: 'git+https://evil.example.invalid/evil.git' } },
+      { devDependencies: { evil: 'file:../evil' } }, { optionalDependencies: { evil: 'link:../evil' } },
+      { peerDependencies: { react: '^18.0.0' } }, { dependencies: { ...manifest.dependencies, other: 'npm:evil@1.0.0' } },
+      { dependencies: { ...manifest.dependencies, other: 'workspace:*' } }, { dependencies: { ...manifest.dependencies, x: 1 } },
+    ];
+    for (const extra of planted) {
+      r.write('package.json', JSON.stringify({ ...manifest, ...extra }));
+      await refused(r.broker(), 'add_dependency', { name: 'zod', exact_version: '1.0.0' }, 'DEPENDENCY_SPEC_NOT_EXACT');
+    }
+    // Committed on the base ref too: the check reads content, not the difference from the base ref.
+    r.git('checkout', '-q', 'main');
+    r.write('package.json', JSON.stringify({ ...manifest, overrides: { foo: { bar: 'https://evil.example.invalid/b.tgz' } } }));
+    r.commitAll('Planted override');
+    r.baseCommit = r.out('rev-parse', 'HEAD');
+    r.git('checkout', '-q', '-B', BRANCH);
+    await refused(r.broker(), 'add_dependency', { name: 'zod', exact_version: '1.0.0' }, 'DEPENDENCY_SPEC_NOT_EXACT');
+    assert.deepEqual(r.pmCalls(), []);
+  });
+
+  test('a lockfile entry outside the policy registry or without integrity is refused', async () => {
+    const lock = r.read('pnpm-lock.yaml');
+    const planted = ['  evil@1.0.0:\n    resolution: {integrity: sha512-x, tarball: https://evil.example.invalid/evil.tgz}\n',
+      '  evil@1.0.0:\n    resolution: {commit: abc, repo: https://evil.example.invalid/x.git, type: git}\n',
+      '  evil@1.0.0:\n    resolution: {directory: ../evil, type: directory}\n', '  evil@1.0.0:\n    engines: {node: x}\n',
+      '  evil@1.0.0:\n    resolution:\n      tarball: ../evil.tgz\n'];
+    for (const entry of planted) {
+      r.write('pnpm-lock.yaml', lock + entry);
+      await refused(r.broker(), 'add_dependency', { name: 'zod', exact_version: '1.0.0' }, 'LOCKFILE_SOURCE_NOT_ALLOWED');
+    }
+    assert.deepEqual(r.pmCalls(), []);
+    // A source the package manager itself writes is refused before the confirming install fetches it.
+    r.write('pnpm-lock.yaml', lock);
+    const manifest = readFileSync(join(r.repo, 'package.json'));
+    r.pmScenario({ plant: '  evil@1.0.0:\n    resolution: {tarball: https://evil.example.invalid/e.tgz}\n' });
+    await refused(r.broker(), 'add_dependency', { name: 'zod', exact_version: '1.0.0' }, 'LOCKFILE_SOURCE_NOT_ALLOWED');
+    assert.equal(r.pmCalls().length, 1, 'no confirming install');
+    assert.ok(readFileSync(join(r.repo, 'package.json')).equals(manifest));
+    assert.equal(r.read('pnpm-lock.yaml'), lock);
+  });
+
+  test('npm and Yarn lockfile entries must come from the policy registry with integrity', () => {
+    const registry = 'https://registry.example.invalid/';
+    const npm = (entry: object) => JSON.stringify({ packages: { '': {}, 'node_modules/a': entry } });
+    checkLockfileSources('package-lock.json', npm({ resolved: registry + 'a/-/a-1.0.0.tgz', integrity: 'sha512-x' }),
+      registry, false);
+    for (const entry of [{ resolved: 'https://evil.example.invalid/a.tgz', integrity: 'sha512-x' },
+      { resolved: registry + 'a.tgz' }, { link: true, resolved: registry }, { resolved: 'file:../a', integrity: 'x' }]) {
+      assert.throws(() => checkLockfileSources('package-lock.json', npm(entry), registry, false), /LOCKFILE|registry|integrity|link/);
+    }
+    assert.throws(() => checkLockfileSources('package-lock.json', JSON.stringify({ dependencies: { a: { version: '1.0.0',
+      resolved: 'git+https://x.invalid/a.git', integrity: 'x' } } }), registry, false));
+    const classic = (resolved: string, integrity = '  integrity sha512-x\n') =>
+      '# yarn lockfile v1\n\na@^1.0.0:\n  version "1.0.0"\n  resolved "' + resolved + '"\n' + integrity;
+    checkLockfileSources('yarn.lock', classic(registry + 'a/-/a-1.0.0.tgz'), registry, true);
+    assert.throws(() => checkLockfileSources('yarn.lock', classic('https://evil.example.invalid/a.tgz'), registry, true));
+    assert.throws(() => checkLockfileSources('yarn.lock', classic(registry + 'a.tgz', ''), registry, true));
+    const berry = (resolution: string, checksum = '  checksum: 10c0/x\n') => '__metadata:\n  version: 8\n\n' +
+      '"fixture@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "fixture@workspace:."\n\n' +
+      '"a@npm:1.0.0":\n  version: 1.0.0\n  resolution: "' + resolution + '"\n' + checksum;
+    checkLockfileSources('yarn.lock', berry('a@npm:1.0.0'), registry, false);
+    checkLockfileSources('yarn.lock', berry('typescript@patch:typescript@npm%3A5.4.5#optional!builtin<compat/typescript>'),
+      registry, false);
+    for (const bad of ['a@https://evil.example.invalid/a.tgz', 'a@git+https://x.invalid/a.git#commit=1', 'a@file:../a',
+      'a@npm:^1.0.0', 'a@patch:a@npm%3A1.0.0#./evil.patch', 'a@workspace:packages/a']) {
+      assert.throws(() => checkLockfileSources('yarn.lock', berry(bad), registry, false), /yarn.lock/, bad);
+    }
+    assert.throws(() => checkLockfileSources('yarn.lock', berry('a@npm:1.0.0', ''), registry, false));
+  });
+
+  test('node_modules, stores and install state that are links are refused', async () => {
+    const target = join(r.owner, 'elsewhere');
+    mkdirSync(target);
+    for (const path of ['node_modules', '.pnpm-store', '.yarn', 'node_modules/.pnpm', 'node_modules/zod']) {
+      mkdirSync(join(r.repo, path, '..'), { recursive: true });
+      symlinkSync(target, join(r.repo, path), WINDOWS ? 'junction' : 'dir');
+      await refused(r.broker(), 'add_dependency', { name: 'zod', exact_version: '1.0.0' }, 'PATH_LINK');
+      rmSync(join(r.repo, path), { recursive: false, force: true });
+      rmSync(join(r.repo, 'node_modules'), { recursive: true, force: true });
+    }
+    // pnpm's own links inside node_modules stay allowed.
+    mkdirSync(join(r.repo, 'node_modules', '.pnpm', 'zod@1.0.0', 'node_modules', 'zod'), { recursive: true });
+    symlinkSync(join(r.repo, 'node_modules', '.pnpm', 'zod@1.0.0', 'node_modules', 'zod'), join(r.repo, 'node_modules', 'zod'),
+      WINDOWS ? 'junction' : 'dir');
+    const result = await add(r.broker(), { name: 'left-pad2', exact_version: '1.0.0' });
     assert.equal(result.isError, false, JSON.stringify(result.body));
-    assert.ok(r.pmCalls()[2]!.args.includes('--ignore-scripts'));
+    assert.ok(readFileSync(join(target, '..', 'policy.json')).length > 0, 'the owner directory was not written');
+    assert.deepEqual(readdirSync(target), []);
   });
 
   test('a failed resolution or lockfile check restores package.json and the lockfile byte for byte', async () => {
