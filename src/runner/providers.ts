@@ -123,7 +123,6 @@ export const CODEX_CLOSED_NETWORK = [
 
 export interface InvocationOptions {
   codexNetwork?: CodexNetwork;
-  codexExtra?: string[]; // Further `-c` overrides, such as the broker registration.
 }
 
 export function invocation(provider: Provider, command: string[], writeDirs: string[], claudeMode: string,
@@ -134,7 +133,7 @@ export function invocation(provider: Provider, command: string[], writeDirs: str
     ? [...command, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', claudeMode]
     : [...command, 'exec', '--json', ...(codexMode === 'auto' ? ['--approve-for-me'] : ['--sandbox', 'workspace-write']),
       '-c', 'model_provider="openai"', '-c', 'forced_login_method="chatgpt"',
-      ...(network === 'closed' ? CODEX_CLOSED_NETWORK : []), ...(options.codexExtra ?? [])];
+      ...(network === 'closed' ? CODEX_CLOSED_NETWORK : [])];
   // --approve-for-me itself selects workspace-write; Codex refuses combining it with --sandbox.
   for (const path of writeDirs) result.push('--add-dir', path);
   // No prompt argument: `codex exec` reads the prompt from stdin, which the runner always pipes. A bare '-' would

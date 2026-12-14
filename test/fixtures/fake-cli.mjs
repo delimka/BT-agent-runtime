@@ -1,6 +1,5 @@
 // A fake Claude or Codex CLI for runner tests; copied into the workspace as claude.mjs and codex.mjs.
 // The file name picks the provider; scenario.json in the working directory picks the behavior.
-import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,23 +63,6 @@ if (provider === 'codex' && args[0] === 'exec' && args.includes('-')) {
 const prompt = readFileSync(0, 'utf8');
 writeFileSync(provider + '.env.json', JSON.stringify({ TEMP: process.env.TEMP ?? null, TMP: process.env.TMP ?? null,
   TMPDIR: process.env.TMPDIR ?? null }));
-if (provider === 'codex' && testCase.broker) {
-  // Start the broker the way Codex does: from the -c overrides, with their env added, speaking stdio JSON-RPC.
-  const value = (key) => args.find((arg) => arg.startsWith('mcp_servers.broker.' + key + '='))?.slice(key.length + 20);
-  const literals = (text) => [...text.matchAll(/'([^']*)'/g)].map((match) => match[1]);
-  const env = { ...process.env };
-  for (const arg of args.filter((item) => item.startsWith('mcp_servers.broker.env.'))) {
-    const [name, text] = arg.slice('mcp_servers.broker.env.'.length).split(/=(.*)/s);
-    env[name] = literals(text)[0];
-  }
-  const lines = [{ id: 0, method: 'server/discover' }, { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
-    { id: 2, method: 'tools/list' }, ...(testCase.broker_calls ?? []).map((params, index) => ({ id: 10 + index,
-      method: 'tools/call', params }))];
-  const result = spawnSync(literals(value('command'))[0], literals(value('args')), { env, encoding: 'utf8', timeout: 60000,
-    input: lines.map((line) => JSON.stringify({ jsonrpc: '2.0', ...line }) + '\n').join('') });
-  writeFileSync('codex.broker.json', JSON.stringify({ status: result.status, stderr: result.stderr,
-    responses: result.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line)) }));
-}
 appendFileSync('calls.txt', provider + '\n');
 writeFileSync(provider + '.received.txt', prompt);
 writeFileSync(provider + '.argv.json', JSON.stringify(args));
