@@ -109,9 +109,9 @@ export function checkSubscription(provider: Provider, command: string[], workspa
   }
 }
 
-export const CODEX_NETWORK = ['closed', 'allowed'] as const;
-export type CodexNetwork = typeof CODEX_NETWORK[number];
-export const DEFAULT_CODEX_NETWORK: CodexNetwork = 'closed';
+export const NETWORKS = ['closed', 'allowed'] as const;
+export type Network = typeof NETWORKS[number];
+export const DEFAULT_NETWORK: Network = 'closed';
 // Per-run sandbox overrides that ask Codex to close the sandbox network and the temp directories, whatever the
 // user's configuration allows; the file is never changed. Codex accepted them on 2026-12-14 (a denied shell write
 // was observed); a shell-side connection test under them is still to be recorded in a real run.
@@ -120,20 +120,28 @@ export const CODEX_CLOSED_NETWORK = [
   '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
   '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
 ];
+// Claude has no network sandbox the runner can switch on: closed removes its web tools. Its shell commands run
+// only under the user's own allow rules (unattended prompts are denied); see references/runner.md.
+export const CLAUDE_CLOSED_NETWORK = ['--disallowedTools', 'WebFetch', 'WebSearch'];
 
-export interface InvocationOptions {
-  codexNetwork?: CodexNetwork;
+/** What one run may do, for both providers. The profile (or the command line) is the single source. */
+export interface Permissions {
+  writeDirs: string[];
+  network: Network;
+  claudeMode: string;
+  codexMode: CodexMode;
 }
 
-export function invocation(provider: Provider, command: string[], writeDirs: string[], claudeMode: string,
-  codexMode: CodexMode = DEFAULT_CODEX_MODE, options: InvocationOptions = {}): string[] {
+export function invocation(provider: Provider, command: string[], permissions: Permissions): string[] {
   // Always explicit, so a user-level bypass default is never inherited.
-  const network = options.codexNetwork ?? DEFAULT_CODEX_NETWORK;
+  const { writeDirs, network, claudeMode, codexMode } = permissions;
+  const closed = network === 'closed';
   const result = provider === 'claude'
-    ? [...command, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', claudeMode]
+    ? [...command, '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', claudeMode,
+      ...(closed ? CLAUDE_CLOSED_NETWORK : [])]
     : [...command, 'exec', '--json', ...(codexMode === 'auto' ? ['--approve-for-me'] : ['--sandbox', 'workspace-write']),
       '-c', 'model_provider="openai"', '-c', 'forced_login_method="chatgpt"',
-      ...(network === 'closed' ? CODEX_CLOSED_NETWORK : [])];
+      ...(closed ? CODEX_CLOSED_NETWORK : [])];
   // --approve-for-me itself selects workspace-write; Codex refuses combining it with --sandbox.
   for (const path of writeDirs) result.push('--add-dir', path);
   // No prompt argument: `codex exec` reads the prompt from stdin, which the runner always pipes. A bare '-' would

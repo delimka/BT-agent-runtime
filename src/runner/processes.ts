@@ -45,7 +45,10 @@ export interface ExecuteOptions {
   poll?: number;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv; // Default: the runner's own environment.
+  progress?: (() => void) | null; // Called about every PROGRESS_POLL_SECONDS and once after the process ends.
 }
+
+export const PROGRESS_POLL_SECONDS = 1;
 
 /**
  * Run one provider. Returns [outcome, threshold reason or null].
@@ -55,7 +58,7 @@ export interface ExecuteOptions {
  */
 export async function execute(command: string[], prompt: string, workspace: string, run: string, provider: string,
   timeoutSeconds: number, options: ExecuteOptions = {}): Promise<[string, string | null]> {
-  const { watch = null, grace = DEFAULT_QUOTA_GRACE, poll = USAGE_POLL_SECONDS, signal, env } = options;
+  const { watch = null, grace = DEFAULT_QUOTA_GRACE, poll = USAGE_POLL_SECONDS, signal, env, progress = null } = options;
   // The prompt uses this compatible path for every attempt; a previous provider's request is spent.
   rmSync(join(run, STOP_FILE), { force: true });
   const stdout = join(run, provider + '.jsonl');
@@ -78,13 +81,20 @@ export async function execute(command: string[], prompt: string, workspace: stri
     child.stdin!.on('error', () => {});
     child.stdin!.end(prompt, 'utf8');
     const deadline = performance.now() + timeoutSeconds * 1000;
+    const tick = progress === null ? Infinity : PROGRESS_POLL_SECONDS * 1000;
+    let nextWatch = performance.now() + poll * 1000;
     let stopBy: number | null = null;
     for (;;) {
       if (signal?.aborted) throw new InterruptedError('Interrupted.');
       const remaining = deadline - performance.now();
       if (remaining <= 0) throw new ProviderTimeoutError(provider + ' timed out after ' + timeoutSeconds + ' seconds.');
-      if (await waitOrAbort(child, Math.min(poll * 1000, remaining), signal)) break;
+      const untilWatch = Math.max(0, nextWatch - performance.now());
+      const ended = await waitOrAbort(child, Math.min(untilWatch, remaining, tick), signal);
+      progress?.();
+      if (ended) break;
       if (signal?.aborted) throw new InterruptedError('Interrupted.');
+      if (performance.now() < nextWatch) continue; // A progress tick only.
+      nextWatch = performance.now() + poll * 1000;
       if (watch !== null && reason === null) {
         const crossed = watch();
         if (crossed) {
@@ -107,6 +117,7 @@ export async function execute(command: string[], prompt: string, workspace: stri
     await terminateTree(child);
     throw error;
   }
+  progress?.(); // The last lines the provider wrote.
   if (watch !== null) watch(); // Record the final usage for the next provider choice; it does not relabel this outcome.
   const code = child.exitCode ?? -(constants.signals[child.signalCode as NodeJS.Signals] ?? 1);
   const outcome = terminalOutcome(stdout, stderr, code);

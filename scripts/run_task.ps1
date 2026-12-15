@@ -10,6 +10,9 @@ param(
     [string]$VerifyManifest,
     [string]$VerifyRoot,
     [ValidateSet('closed', 'allowed')][string]$CodexNetwork,
+    [ValidateSet('closed', 'allowed')][string]$Network,
+    [ValidateSet('start', 'headroom')][string]$Order,
+    [string]$AgentConfig,
     [switch]$DryRun,
     [switch]$CheckEvidence
 )
@@ -20,8 +23,9 @@ if (-not $node) { throw 'Node.js 22.18 or later is required; install it and reop
 $nodeVersion = [version](& $node.Source -p 'process.versions.node')
 if ($nodeVersion -lt [version]'22.18.0') { throw "Node.js 22.18 or later is required; found $nodeVersion." }
 
-$runnerArguments = @((Join-Path $PSScriptRoot '..\src\run-task.ts'), '--workspace', $Workspace,
-    '--task', $Task, '--start', $Start)
+$runnerArguments = @((Join-Path $PSScriptRoot '..\src\run-task.ts'), '--workspace', $Workspace, '--task', $Task)
+# An agent config decides the start provider; pass --start only when it was given (or no config is used).
+if ($PSBoundParameters.ContainsKey('Start') -or -not $AgentConfig) { $runnerArguments += @('--start', $Start) }
 foreach ($directory in $WriteDir) { $runnerArguments += @('--write-dir', $directory) }
 if ($ClaudeMode) { $runnerArguments += @('--claude-mode', $ClaudeMode) }
 if ($CodexMode) { $runnerArguments += @('--codex-mode', $CodexMode) }
@@ -32,6 +36,9 @@ if ($QuotaThreshold -gt 0) {
 if ($VerifyManifest) { $runnerArguments += @('--verify-manifest', $VerifyManifest) }
 if ($VerifyRoot) { $runnerArguments += @('--verify-root', $VerifyRoot) }
 if ($CodexNetwork) { $runnerArguments += @('--codex-network', $CodexNetwork) }
+if ($Network) { $runnerArguments += @('--network', $Network) }
+if ($Order) { $runnerArguments += @('--order', $Order) }
+if ($AgentConfig) { $runnerArguments += @('--profile', $AgentConfig) }
 if ($DryRun) { $runnerArguments += '--dry-run' }
 if ($CheckEvidence) { $runnerArguments += '--check-evidence' }
 & $node.Source @runnerArguments

@@ -523,11 +523,17 @@ describe('usage thresholds', () => {
     const codex = quota.usageFromLines(lines(CODEX_ROLLOUT));
     const afterCodexReset = 1796945135;
     const usage = { claude, codex };
-    assert.deepEqual(quota.orderProviders('claude', usage, 0.85, afterCodexReset), ['codex', 'claude']);
+    const both = ['claude', 'codex'];
+    const headroom = (clock: number) => ({ clock, byHeadroom: true });
+    assert.deepEqual(quota.orderProviders(both, usage, 0.85, headroom(afterCodexReset)), ['codex', 'claude']);
+    // Without the explicit option the requested order stands.
+    assert.deepEqual(quota.orderProviders(both, usage, 0.85, { clock: afterCodexReset }), ['claude', 'codex']);
     // Codex's five-hour window is spent before its reset: Claude goes first despite less weekly headroom.
-    assert.deepEqual(quota.orderProviders('claude', usage, 0.85, BEFORE_RESETS), ['claude', 'codex']);
+    assert.deepEqual(quota.orderProviders(both, usage, 0.85, headroom(BEFORE_RESETS)), ['claude', 'codex']);
     // Unknown weekly usage keeps the requested order.
-    assert.deepEqual(quota.orderProviders('claude', { claude: {}, codex }, 0.85, afterCodexReset), ['claude', 'codex']);
+    assert.deepEqual(quota.orderProviders(both, { claude: {}, codex }, 0.85, headroom(afterCodexReset)), ['claude', 'codex']);
+    // A single listed provider is never joined by another.
+    assert.deepEqual(quota.orderProviders(['codex'], usage, 0.85, headroom(afterCodexReset)), ['codex']);
   });
 
   test('a provider over the threshold is not started', () => {
@@ -540,13 +546,22 @@ describe('usage thresholds', () => {
     assert.match(result.stdout, /codex: skipped, five_hour 97% used/);
   });
 
-  test('weekly headroom chooses the first provider', () => {
+  test('weekly headroom chooses the first provider only with --order headroom', () => {
     w.scenario();
     writeRollout(codexUsage(10.0, 20.0));
     usageCache({ claude: { windows: { seven_day: { used: 0.7, resets_at: Date.now() / 1000 + 3600 } } } });
-    const result = w.invoke('--task', 'task.md');
+    const result = w.invoke('--task', 'task.md', '--order', 'headroom');
     assert.equal(result.returncode, 0, result.stderr);
     assert.deepEqual(w.calls(), ['codex']);
+  });
+
+  test('--start is honored when its usage is below the threshold', () => {
+    w.scenario();
+    writeRollout(codexUsage(10.0, 20.0));
+    usageCache({ claude: { windows: { seven_day: { used: 0.7, resets_at: Date.now() / 1000 + 3600 } } } });
+    const result = w.invoke('--task', 'task.md', '--start', 'claude');
+    assert.equal(result.returncode, 0, result.stderr);
+    assert.deepEqual(w.calls(), ['claude']);
   });
 
   test('both over the threshold starts no model', () => {

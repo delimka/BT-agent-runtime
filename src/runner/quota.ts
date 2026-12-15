@@ -268,23 +268,24 @@ export function weeklyHeadroom(
 }
 
 /** Providers to try: under-threshold first, more weekly headroom first when both are known. */
+/**
+ * The order to try providers in. The listed order stands, except that a provider whose usage is known to be at
+ * or over the threshold moves to the end. With `byHeadroom`, the provider with more known weekly headroom goes
+ * first (two providers, both weekly windows known).
+ */
 export function orderProviders(
-  start: string,
+  providers: string[],
   usage: Record<string, Windows>,
   threshold: number,
-  clock: number | null = null,
+  options: { clock?: number | null; byHeadroom?: boolean } = {},
 ): string[] {
-  const providers = [start, start === "claude" ? "codex" : "claude"];
-  const headroom = providers.map((provider) =>
-    weeklyHeadroom(usage[provider] ?? {}, clock),
-  );
-  if (
-    headroom[0] !== null &&
-    headroom[1] !== null &&
-    headroom[1]! > headroom[0]!
-  )
-    providers.reverse();
+  const clock = options.clock ?? null;
+  const ordered = [...providers];
+  if (options.byHeadroom && ordered.length === 2) {
+    const headroom = ordered.map((provider) => weeklyHeadroom(usage[provider] ?? {}, clock));
+    if (headroom[0] !== null && headroom[1] !== null && headroom[1]! > headroom[0]!) ordered.reverse();
+  }
   const spent = (provider: string) =>
     Number(overThreshold(usage[provider] ?? {}, threshold, clock) !== null);
-  return providers.sort((a, b) => spent(a) - spent(b));
+  return ordered.sort((a, b) => spent(a) - spent(b));
 }
