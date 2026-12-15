@@ -203,6 +203,7 @@ describe('permission profile (agent config v0)', () => {
     w.scenario();
     assert.equal(w.invoke('--task', 'task.md', '--profile', writeProfile({}), '--start', 'codex').returncode, 0);
     assert.deepEqual(w.calls(), ['codex']);
+    writeFileSync(w.path('task.md'), readFileSync(w.path('task.md'), 'utf8').replace(/status: \w+/, 'status: in_progress'));
     const result = w.invoke('--task', 'task.md', '--profile', writeProfile({ providers: ['claude'] }, 'one.json'),
       '--start', 'codex');
     assert.equal(result.returncode, 1);
