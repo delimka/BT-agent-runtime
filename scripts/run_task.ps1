@@ -24,7 +24,7 @@ $nodeVersion = [version](& $node.Source -p 'process.versions.node')
 if ($nodeVersion -lt [version]'22.18.0') { throw "Node.js 22.18 or later is required; found $nodeVersion." }
 
 $runnerArguments = @((Join-Path $PSScriptRoot '..\src\run-task.ts'), '--workspace', $Workspace, '--task', $Task)
-# An agent config decides the start provider; pass --start only when it was given (or no config is used).
+# With an agent config, --start only reorders its providers; pass it when given (or when no config is used).
 if ($PSBoundParameters.ContainsKey('Start') -or -not $AgentConfig) { $runnerArguments += @('--start', $Start) }
 foreach ($directory in $WriteDir) { $runnerArguments += @('--write-dir', $directory) }
 if ($ClaudeMode) { $runnerArguments += @('--claude-mode', $ClaudeMode) }

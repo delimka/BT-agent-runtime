@@ -12,7 +12,7 @@ const USAGE = [
   '                [--claude-mode CLAUDE_MODE] [--codex-mode {sandbox,auto}] [--write-dir WRITE_DIR] [--timeout TIMEOUT]',
   '                [--quota-threshold QUOTA_THRESHOLD] [--quota-grace QUOTA_GRACE] [--usage-poll USAGE_POLL]',
   '                [--verify-manifest VERIFY_MANIFEST] [--verify-root VERIFY_ROOT]',
-  '                [--profile PROFILE] [--order {start,headroom}] [--network {closed,allowed}]',
+  '                [--profile PROFILE] [--order {start,headroom}] [--network {closed,allowed}] [--run-id RUN_ID]',
   '                [--init | --doctor | --dry-run | --check-evidence]',
 ].join('\n');
 const HELP = [
@@ -54,6 +54,8 @@ const HELP = [
   '                        headroom: the provider with more weekly headroom first',
   '  --network {closed,allowed}',
   '                        Network for both providers (default: closed). --codex-network is an alias',
+  '  --run-id RUN_ID       Name of this run\'s folder in .agent-runs (8-64 letters, digits, - or _), so a caller',
+  '                        knows where events.jsonl will be; the folder must not exist yet',
   '  --init',
   '  --doctor',
   '  --dry-run',
@@ -62,19 +64,22 @@ const HELP = [
 
 type ValueField = 'workspace' | 'handoff' | 'settings' | 'task' | 'start' | 'claudeCli' | 'codexCli' | 'claudeMode' | 'codexMode' |
   'writeDir' | 'timeout' | 'quotaThreshold' | 'quotaGrace' | 'usagePoll' | 'verifyManifest' | 'verifyRoot' | 'network' |
-  'profile' | 'order';
+  'profile' | 'order' | 'runId';
 const VALUES: Record<string, ValueField> = {
   '--workspace': 'workspace', '--handoff': 'handoff', '--settings': 'settings', '--task': 'task', '--start': 'start',
   '--claude-cli': 'claudeCli', '--codex-cli': 'codexCli', '--claude-mode': 'claudeMode', '--codex-mode': 'codexMode', '--write-dir': 'writeDir',
   '--timeout': 'timeout', '--quota-threshold': 'quotaThreshold', '--quota-grace': 'quotaGrace',
   '--usage-poll': 'usagePoll', '--verify-manifest': 'verifyManifest', '--verify-root': 'verifyRoot',
   '--codex-network': 'network', '--network': 'network', '--profile': 'profile', '--order': 'order',
+  '--run-id': 'runId',
 };
 const MODES: Record<string, 'init' | 'doctor' | 'dryRun' | 'checkEvidence'> = {
   '--init': 'init', '--doctor': 'doctor', '--dry-run': 'dryRun', '--check-evidence': 'checkEvidence',
 };
 // Python float() syntax: decimals, exponents, inf and nan.
 const FLOAT = /^\s*[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|inf(?:inity)?|nan)\s*$/i;
+
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/;
 
 /** Usage errors exit with 2, like argparse. */
 class UsageError extends Error {}
@@ -94,7 +99,7 @@ export function parse(argv: string[]): RunArgs | null {
     workspace: process.cwd(), handoff: 'docs/HANDOFF.md', settings: 'docs/agent-runner.local.json', task: null,
     start: 'claude', claudeCli: null, codexCli: null, claudeMode: null, codexMode: null, writeDir: [], timeout: 3600,
     quotaThreshold: DEFAULT_QUOTA_THRESHOLD, quotaGrace: DEFAULT_QUOTA_GRACE, usagePoll: USAGE_POLL_SECONDS,
-    verifyManifest: null, verifyRoot: null, network: 'closed', profile: null, order: 'start', given: [], init: false,
+    verifyManifest: null, verifyRoot: null, network: 'closed', profile: null, order: 'start', runId: null, given: [], init: false,
     doctor: false, dryRun: false, checkEvidence: false,
   };
   let mode: string | null = null;
@@ -143,6 +148,10 @@ export function parse(argv: string[]): RunArgs | null {
           throw new UsageError('argument ' + flag + ": invalid choice: '" + value + "' (choose from 'closed', 'allowed')");
         }
         args.network = value;
+        break;
+      case 'runId':
+        if (!RUN_ID.test(value)) throw new UsageError('argument --run-id: use 8-64 letters, digits, - or _');
+        args.runId = value;
         break;
       case 'order':
         if (value !== 'start' && value !== 'headroom') {

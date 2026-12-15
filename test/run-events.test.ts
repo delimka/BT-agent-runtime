@@ -103,6 +103,21 @@ describe('run events', () => {
   });
 });
 
+describe('run folder chosen by the caller', () => {
+  test('--run-id names the folder; an existing one or a bad name is refused', () => {
+    w.scenario();
+    assert.equal(w.invoke('--task', 'task.md', '--run-id', 'backlog-42-abc').returncode, 0);
+    assert.ok(readFileSync(w.path('docs', '.agent-runs', 'backlog-42-abc', RUN_EVENTS_FILE), 'utf8').includes('run.finished'));
+    writeFileSync(w.path('task.md'), readFileSync(w.path('task.md'), 'utf8').replace(/status: \w+/, 'status: in_progress'));
+    const again = w.invoke('--task', 'task.md', '--run-id', 'backlog-42-abc');
+    assert.equal(again.returncode, 1);
+    assert.match(again.stderr, /already exists/);
+    for (const bad of ['short', '../escape-run', 'a'.repeat(65)]) {
+      assert.equal(w.invoke('--task', 'task.md', '--run-id', bad).returncode, 2, bad);
+    }
+  });
+});
+
 describe('progress from provider output', () => {
   test('Claude text and tool calls, Codex messages, commands and edits', () => {
     assert.deepEqual(progressFromEvent({ type: 'assistant', message: { content: [
@@ -175,13 +190,23 @@ describe('permission profile (agent config v0)', () => {
   test('flags the profile decides are refused', () => {
     w.scenario();
     const profile = writeProfile({ quota_threshold: 0.9 });
-    for (const flags of [['--start', 'codex'], ['--network', 'allowed'], ['--claude-mode', 'auto'], ['--write-dir', '.'],
+    for (const flags of [['--network', 'allowed'], ['--claude-mode', 'auto'], ['--write-dir', '.'],
       ['--quota-threshold', '0.5'], ['--order', 'headroom']]) {
       const result = w.invoke('--task', 'task.md', '--profile', profile, ...flags);
       assert.equal(result.returncode, 1, flags.join(' '));
       assert.match(result.stderr, new RegExp('remove ' + flags[0]));
     }
     assert.deepEqual(w.calls(), []);
+  });
+
+  test('--start moves a listed provider to the front and refuses an unlisted one', () => {
+    w.scenario();
+    assert.equal(w.invoke('--task', 'task.md', '--profile', writeProfile({}), '--start', 'codex').returncode, 0);
+    assert.deepEqual(w.calls(), ['codex']);
+    const result = w.invoke('--task', 'task.md', '--profile', writeProfile({ providers: ['claude'] }, 'one.json'),
+      '--start', 'codex');
+    assert.equal(result.returncode, 1);
+    assert.match(result.stderr, /does not list/);
   });
 
   test('a malformed profile is refused before any model starts', () => {

@@ -59,9 +59,11 @@ Options:
   review only when the installed `codex exec --help` advertises that exact flag; otherwise the run stops
   before Codex starts. The sandbox stays `workspace-write`. Bypass and full-access modes are refused.
 - `--profile FILE`: an agent config (below) that sets providers, their order and permissions for both
-  providers. The flags it decides (`--start`, `--order`, `--claude-mode`, `--codex-mode`, `--network`,
+  providers. `--start` may still move one of the profile's providers to the front. The flags it decides (`--order`, `--claude-mode`, `--codex-mode`, `--network`,
   `--codex-network`, `--write-dir`, and `--quota-threshold` when the profile sets one) are then refused instead
   of mixed with it. Local settings may still name the CLIs; their modes are ignored.
+- `--run-id ID`: the run folder's name (8-64 letters, digits, `-` or `_`) instead of a random one, so a caller
+  that starts the runner knows where `events.jsonl` will appear. An existing folder is refused.
 - `--order`: `start` (default) runs `--start` first unless its usage is known to be at or over the threshold.
   `headroom` puts the provider with more known weekly headroom first.
 - `--network`: `closed` (default) or `allowed`, for both providers; `--codex-network` is the earlier name of

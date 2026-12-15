@@ -44,6 +44,7 @@ export interface RunArgs {
   network: Network;
   profile: string | null;
   order: Order;
+  runId: string | null;
   /** Flags given on the command line, so a profile can refuse the ones it decides. */
   given: string[];
   init: boolean;
@@ -171,7 +172,7 @@ function configOverrides(argv: string[]): string[] {
 }
 
 /** Flags an agent config decides. With --profile they are refused rather than mixed with it. */
-const PROFILE_FLAGS = ['--start', '--order', '--claude-mode', '--codex-mode', '--network', '--codex-network', '--write-dir'];
+const PROFILE_FLAGS = ['--order', '--claude-mode', '--codex-mode', '--network', '--codex-network', '--write-dir'];
 const MAX_COMMITS = 100;
 
 interface Start {
@@ -299,7 +300,13 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
   }
   if (!RUNNABLE.has(fields.status)) throw new RunnerError('Task is at a stopping gate: ' + fields.status);
   if (!isFile(handoff)) throw new RunnerError('Shared handoff is missing; run --init first.');
-  const candidates: Provider[] = config?.providers ?? [args.start, other(args.start)];
+  // With a profile, --start only moves one of its providers to the front.
+  if (config !== null && args.given.includes('--start') && !config.providers.includes(args.start)) {
+    throw new RunnerError('--start names a provider the agent config does not list.');
+  }
+  const candidates: Provider[] = config === null ? [args.start, other(args.start)]
+    : args.given.includes('--start') ? [args.start, ...config.providers.filter((item) => item !== args.start)]
+      : config.providers;
   const usage: Record<string, Windows> = {};
   for (const provider of candidates) usage[provider] = observedUsage(provider, directory);
   const providers = orderProviders(candidates, usage, threshold, { byHeadroom: order === 'headroom' }) as Provider[];
@@ -319,8 +326,13 @@ export async function run(args: RunArgs, signal: AbortSignal): Promise<number> {
     throw new RunnerError('Shared handoff and logs must be Git-ignored; run --init first.');
   }
   return withRunnerLock(directory, async () => {
-    const runDir = join(directory, randomUUID().replaceAll('-', ''));
-    mkdirSync(runDir, { mode: 0o700 });
+    const runDir = join(directory, args.runId ?? randomUUID().replaceAll('-', ''));
+    try {
+      mkdirSync(runDir, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new RunnerError('Run folder already exists: ' + runDir);
+      throw error;
+    }
     const events = new RunEvents(join(runDir, RUN_EVENTS_FILE));
     const starts = startingHeads([workspace, ...writeDirs]);
     events.emit({ type: 'run.started', task: posixRelative(workspace, task), workspace, run_directory: runDir,
