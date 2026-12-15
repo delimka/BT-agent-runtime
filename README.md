@@ -14,7 +14,13 @@ TypeScript sources directly, with no build step, runtime dependencies or direct 
 - Writes state atomically, locks the handoff directory and manages its own child processes.
 - With `--verify-manifest`, runs owner-defined checks when an agent requests `review` and keeps the
   review only if they pass on the exact workspace they examined (see the runner guide).
-- Asks Codex to close the sandbox network by default (`--codex-network allowed` opts out for one run).
+- Closes the network for both providers by default (`--network allowed` opts out for one run): Codex's sandbox
+  network and Claude's web tools.
+- Writes run events (`events.jsonl`: start, progress, usage, provider switch, finish or failure) that a console
+  or another app can follow, and prints one line when it switches provider.
+- Takes one permission profile (`--profile`, agent config v0) and gives both providers the same permissions.
+- Starts the `--start` provider first unless its usage is over the threshold (`--order headroom` to prefer
+  weekly headroom).
 
 The runtime does not attach to an existing editor chat. A real automatic switch on an exhausted
 subscription is still unverified. The current suite contains 122 fake-CLI, fake-check and layer tests; those do not
@@ -50,7 +56,7 @@ The entry point is [src/run-task.ts](src/run-task.ts).
 
 | Layer | Role | Modules |
 |---|---|---|
-| [runner/](src/runner/) | The task workflow | [application.ts](src/runner/application.ts) (rules: statuses, provider switching, blocking), [cli.ts](src/runner/cli.ts), [providers.ts](src/runner/providers.ts), [processes.ts](src/runner/processes.ts) (provider run), [state.ts](src/runner/state.ts) (task, handoff, lock), [quota.ts](src/runner/quota.ts), [events.ts](src/runner/events.ts) |
+| [runner/](src/runner/) | The task workflow | [application.ts](src/runner/application.ts) (rules: statuses, provider switching, blocking), [cli.ts](src/runner/cli.ts), [providers.ts](src/runner/providers.ts), [processes.ts](src/runner/processes.ts) (provider run), [state.ts](src/runner/state.ts) (task, handoff, lock), [quota.ts](src/runner/quota.ts), [events.ts](src/runner/events.ts) (provider outcome), [run-events.ts](src/runner/run-events.ts), [progress.ts](src/runner/progress.ts), [profile.ts](src/runner/profile.ts) |
 | [verification/](src/verification/) | Independent checks of a review request | [gate.ts](src/verification/gate.ts) (rule: what counts as a pass), [manifest.ts](src/verification/manifest.ts), [executor.ts](src/verification/executor.ts), [fingerprint.ts](src/verification/fingerprint.ts), [report.ts](src/verification/report.ts) |
 | [common/](src/common/) | Shared infrastructure; knows no tasks, providers or checks | [files.ts](src/common/files.ts), [processes.ts](src/common/processes.ts), [paths.ts](src/common/paths.ts), [digest.ts](src/common/digest.ts), [json.ts](src/common/json.ts), [executables.ts](src/common/executables.ts) |
 

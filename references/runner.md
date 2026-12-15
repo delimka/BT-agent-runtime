@@ -46,7 +46,8 @@ Options:
   These paths, `claude_mode` and `codex_mode` may also live in private `docs/agent-runner.local.json`; explicit flags win.
   Use `--settings` for another workspace-relative JSON location. Keep this customer configuration out of the
   distributable package. `scripts/run_task.ps1` is a Windows convenience launcher with task, start,
-  write-dir, timeout, Claude-mode, Codex-mode, verify-manifest, verify-root and check-evidence flags; it checks the Node
+  write-dir, timeout, Claude-mode, Codex-mode, network, order, agent-config (`-AgentConfig`, passed as `--profile`),
+  verify-manifest, verify-root and check-evidence flags; with `-AgentConfig` it passes `--start` only when given; it checks the Node
   version and starts `src/run-task.ts`.
 - `--write-dir`: explicitly add a working directory when task files and app code are in different repositories.
 - `--claude-mode`: Claude permission mode, always passed explicitly so a user-level default is never
@@ -57,7 +58,15 @@ Options:
 - `--codex-mode`: `sandbox` (default) or `auto`. Auto adds `--approve-for-me` for Codex automatic approval
   review only when the installed `codex exec --help` advertises that exact flag; otherwise the run stops
   before Codex starts. The sandbox stays `workspace-write`. Bypass and full-access modes are refused.
-- `--codex-network`: `closed` (default) or `allowed`. Closed requests a network-closed sandbox with per-run overrides
+- `--profile FILE`: an agent config (below) that sets providers, their order and permissions for both
+  providers. The flags it decides (`--start`, `--order`, `--claude-mode`, `--codex-mode`, `--network`,
+  `--codex-network`, `--write-dir`, and `--quota-threshold` when the profile sets one) are then refused instead
+  of mixed with it. Local settings may still name the CLIs; their modes are ignored.
+- `--order`: `start` (default) runs `--start` first unless its usage is known to be at or over the threshold.
+  `headroom` puts the provider with more known weekly headroom first.
+- `--network`: `closed` (default) or `allowed`, for both providers; `--codex-network` is the earlier name of
+  the same option. For Claude, closed passes `--disallowedTools WebFetch WebSearch` (see the permission
+  profile for what this cannot close). For Codex, closed requests a network-closed sandbox with per-run overrides
   `-c sandbox_workspace_write.network_access=false`, `exclude_tmpdir_env_var=true` and `exclude_slash_tmp=true`,
   whatever the user's Codex configuration allows; that file is never changed. Because the sandbox then cannot
   write the system temp directories, the Codex process gets `TEMP`, `TMP` and `TMPDIR` pointing to `tmp/` in its
@@ -99,9 +108,9 @@ usage for the 5-hour and 7-day windows:
 - The last values seen are kept in `.agent-runs/usage.json`. A window whose reset time has passed counts as
   unused; a cached window without a reset time is ignored; a damaged cache is ignored with a warning.
 
-Before a run, a provider with a window at or above the threshold is not started, and when the weekly usage of
-both providers is known the one with more weekly headroom goes first (`--start` breaks ties and applies when
-usage is unknown). During a run the runner checks usage every `--usage-poll` seconds. At the threshold it
+Before a run, a provider with a window at or above the threshold is not started and the other one goes first;
+otherwise `--start` goes first. With `--order headroom`, when the weekly usage of both providers is known the one
+with more weekly headroom goes first (`--start` breaks ties and applies when usage is unknown). During a run the runner checks usage every `--usage-poll` seconds. At the threshold it
 writes `quota-threshold.txt` in the run directory and records the reason. The marker is removed before
 each provider attempt starts, so a previous provider's stop request cannot stop the next provider. The prompt tells the agent to check
 for that file after each step and, when it exists, to update the task handoff, set `waiting_for_quota` and end
@@ -112,6 +121,85 @@ ends with the agent's own `waiting_for_quota` switches the same way. If both pro
 no model starts and the runner exits 75. Claude reported usage once per short run in testing, so a long
 Claude run may cross the threshold without a new event; the quota-error fallback still catches that case.
 Sessions started by hand are outside the runner: there the agent follows the same rule itself.
+
+## Run events
+
+Each run writes `events.jsonl` in its run directory (`<handoff folder>/.agent-runs/<run id>/`), one JSON object
+per line, appended in order while the run goes. Readers such as a console or a backlog app follow the file; a
+line is written in one call, and a last line without a newline is still being written. Every event has:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `bt-run-events/1`. New fields may be added within a version; anything else changes it. |
+| `seq` | 1, 2, 3, ... within the run |
+| `time` | UTC, `2026-12-15T10:00:00+00:00` |
+| `type` | One of the types below |
+
+| Type | Fields |
+|---|---|
+| `run.started` | `task` (workspace-relative), `workspace`, `run_directory`, `profile` (`name`, `path`, `digest`) or null, `providers` (the order they will be tried), `order`, `permissions` (`approval` or null, `claude_mode`, `codex_mode`, `network`, `write_dirs`) |
+| `attempt.skipped` | `provider`, `reason` (the usage window over the threshold) |
+| `attempt.started` | `provider`, `attempt` (1, 2) |
+| `progress` | `provider`, `attempt`, `kind` (`message` or `tool`), `text` (one line, at most 300 characters) |
+| `quota` | `provider`, `window` (`five_hour`, `seven_day`, ...), `used` (0-1), `resets_at` (epoch seconds or null); written when a value changes by a percentage point or more |
+| `provider.switched` | `from`, `to`, `reason` (`quota`: a usage-limit error; `quota_threshold`: the threshold), `detail` (for example `seven_day 88% used (threshold 85%)`) |
+| `attempt.finished` | `provider`, `attempt`, `outcome` (`success`, `failed`, `quota`, `quota_threshold`, `interrupted`, `process_failed_or_timed_out`) |
+| `run.finished` | `exit_code`, `status` (the task status), `provider`, `final_message` (the last agent message, at most 4000 characters, or null), `output_file` (the last provider's JSONL output), `commits` (`repository`, `sha`, `subject`, made in the workspace or a write directory since the run started, newest first) |
+| `run.failed` | `exit_code`, `error` (the runner's message: a refused login, a stopping gate, a failed check run, Ctrl-C) |
+
+A run ends with exactly one `run.finished` or `run.failed`, unless the runner process itself is killed.
+Progress comes from the provider's own output: Claude `assistant` text and `tool_use` blocks; Codex agent
+messages, shell commands, file changes, MCP tool calls and web searches. It is read about once a second. The
+switch is also printed as one line: `switch: claude stopped (seven_day 88% used (threshold 85%)); codex continues.`
+
+## Permission profile (agent config v0)
+
+One JSON file gives both providers the same permissions. Pass it with `--profile`:
+
+```json
+{
+  "schema": "bt-agent-config/0",
+  "name": "developer",
+  "providers": ["claude", "codex"],
+  "order": "start",
+  "quota_threshold": 0.85,
+  "permissions": {
+    "approval": "edits",
+    "network": "closed",
+    "write_dirs": ["../app"]
+  }
+}
+```
+
+- `providers`: one or both, in the order to try them. One provider means no switch: at its limit the task
+  waits (`waiting_for_quota`, exit 75).
+- `order`: `start` (default) or `headroom`, as `--order`. `quota_threshold` is optional.
+- `write_dirs`: folders relative to the profile file; each must exist.
+- Unknown fields are refused, so a misspelt permission never runs with a default.
+
+How each permission reaches the providers:
+
+| Permission | Claude | Codex |
+|---|---|---|
+| `approval: edits` | `--permission-mode acceptEdits` | `--sandbox workspace-write` |
+| `approval: auto` | `--permission-mode auto` (must be listed by `claude --help`) | `--approve-for-me` (must be listed by `codex exec --help`) |
+| `network: closed` | `--disallowedTools WebFetch WebSearch` | `-c sandbox_workspace_write.network_access=false` and the temp-directory overrides above |
+| `network: allowed` | nothing added | nothing added |
+| `write_dirs` | `--add-dir` per folder | `--add-dir` per folder |
+
+What one provider cannot match:
+
+- **OS sandbox.** Codex runs commands in its own sandbox; Claude has none the runner can switch on. Claude's
+  writes are limited by its permission mode to the workspace and `--add-dir` folders, and its shell commands
+  run only under the user's existing allow rules (unattended prompts are denied).
+- **Shell network.** Closed Codex shells have no network. Claude's closed network removes its web tools, but a
+  shell command the user allowed (for example `curl`) can still connect.
+- **Approval review.** `auto` hands approval decisions to each provider's own reviewer; they are different
+  models with different rules.
+
+The profile's path and SHA-256 digest are recorded in `run.started`. Keep profiles where agents cannot edit
+them, or review changes to them: a profile inside the workspace can be changed by the agent it governs before
+the next run.
 
 A lock prevents concurrent wrappers in the same handoff directory. After a hard crash inspect the PID in
 `.agent-runs/runner.lock` before removing a stale lock. Do not run a manual agent on the same task concurrently.
