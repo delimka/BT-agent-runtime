@@ -178,10 +178,13 @@ const MAX_COMMITS = 100;
 interface Start {
   repository: string;
   head: string | null;
+  /** Unix seconds when the run started; older commits that reach HEAD were not made by the run. */
+  since: number;
 }
 
 /** The repositories the run may change (workspace and write directories), each once, with their HEAD. */
 function startingHeads(directories: string[]): Start[] {
+  const since = Math.floor(Date.now() / 1000);
   const seen = new Set<string>();
   const starts: Start[] = [];
   for (const directory of directories) {
@@ -191,16 +194,21 @@ function startingHeads(directories: string[]): Start[] {
     if (seen.has(repository)) continue;
     seen.add(repository);
     const head = git(['rev-parse', '--verify', '--quiet', 'HEAD'], repository);
-    starts.push({ repository, head: head.status === 0 ? head.stdout.trim() : null });
+    starts.push({ repository, head: head.status === 0 ? head.stdout.trim() : null, since });
   }
   return starts;
 }
 
-/** Commits made since the run started, newest first, at most MAX_COMMITS per repository. */
+/**
+ * Commits made since the run started, newest first, at most MAX_COMMITS per repository. Commits that reached
+ * HEAD during the run but were committed before it started (a pull, a merge, a checkout of another branch in a
+ * shared checkout) are left out.
+ */
 function commitsSince(starts: Start[]): Commit[] {
-  return starts.flatMap(({ repository, head }) => {
+  return starts.flatMap(({ repository, head, since }) => {
     const range = head === null ? 'HEAD' : head + '..HEAD';
-    const log = git(['log', '--max-count=' + MAX_COMMITS, '--format=%H%x09%s', range, '--'], repository);
+    const after = '--since=' + new Date(since * 1000).toISOString();
+    const log = git(['log', '--max-count=' + MAX_COMMITS, after, '--format=%H%x09%s', range, '--'], repository);
     if (log.status !== 0) return [];
     return log.stdout.split('\n').filter(Boolean).map((line) => {
       const tab = line.indexOf('\t');

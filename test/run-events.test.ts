@@ -2,6 +2,7 @@
 // Fake CLIs only; no model, account or network.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -90,6 +91,28 @@ describe('run events', () => {
     const [finished] = ofType(events, 'run.finished');
     assert.equal(finished!['exit_code'], 75);
     assert.equal(finished!['status'], 'waiting_for_quota');
+  });
+
+  test('commits are the ones made during the run, not older history that reached HEAD', () => {
+    const git = (args: string[], env: NodeJS.ProcessEnv = process.env) => {
+      const result = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+        { cwd: w.workspace, env, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git(['commit', '-q', '--allow-empty', '-m', 'start']);
+    // History committed before the run, pulled into the shared checkout while the run works.
+    const old = { ...process.env, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z', GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z' };
+    git(['checkout', '-q', '-b', 'pulled'], old);
+    git(['commit', '-q', '--allow-empty', '-m', 'pulled earlier'], old);
+    git(['checkout', '-q', '-'], old);
+    w.scenario({ git: [['merge', '-q', '--ff-only', 'pulled'], ['commit', '-q', '--allow-empty', '-m', 'made in the run']] });
+    const result = w.invoke('--task', 'task.md');
+    assert.equal(result.returncode, 0, result.stderr);
+    const [finished] = ofType(runEvents(), 'run.finished');
+    const commits = finished!['commits'] as { sha: string; subject: string }[];
+    assert.deepEqual(commits.map((commit) => commit.subject), ['made in the run']);
+    assert.equal(commits[0]!.sha, git(['rev-parse', 'HEAD']));
   });
 
   test('a refused login after the run started is run.failed', () => {

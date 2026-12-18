@@ -146,7 +146,7 @@ line is written in one call, and a last line without a newline is still being wr
 | `quota` | `provider`, `window` (`five_hour`, `seven_day`, ...), `used` (0-1), `resets_at` (epoch seconds or null); written when a value changes by a percentage point or more |
 | `provider.switched` | `from`, `to`, `reason` (`quota`: a usage-limit error; `quota_threshold`: the threshold), `detail` (for example `seven_day 88% used (threshold 85%)`) |
 | `attempt.finished` | `provider`, `attempt`, `outcome` (`success`, `failed`, `quota`, `quota_threshold`, `interrupted`, `process_failed_or_timed_out`) |
-| `run.finished` | `exit_code`, `status` (the task status), `provider`, `final_message` (the last agent message, at most 4000 characters, or null), `output_file` (the last provider's JSONL output), `commits` (`repository`, `sha`, `subject`, made in the workspace or a write directory since the run started, newest first) |
+| `run.finished` | `exit_code`, `status` (the task status), `provider`, `final_message` (the last agent message, at most 4000 characters, or null), `output_file` (the last provider's JSONL output), `commits` (`repository`, `sha`, `subject`, made in the workspace or a write directory since the run started, newest first, at most 100 per repository; commits that reached HEAD during the run but were committed before it started, such as a pull in a shared checkout, are left out; a commit another session makes in the same checkout during the run cannot be told apart) |
 | `run.failed` | `exit_code`, `error` (the runner's message: a refused login, a stopping gate, a failed check run, Ctrl-C) |
 
 A run ends with exactly one `run.finished` or `run.failed`, unless the runner process itself is killed.

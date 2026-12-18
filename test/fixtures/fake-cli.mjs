@@ -1,5 +1,6 @@
 // A fake Claude or Codex CLI for runner tests; copied into the workspace as claude.mjs and codex.mjs.
 // The file name picks the provider; scenario.json in the working directory picks the behavior.
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,6 +91,14 @@ if (testCase.await_stop) {
   }
 }
 for (const [name, text] of Object.entries(testCase.write_files ?? {})) writeFileSync(name, text); // Edits it should not make.
+for (const command of testCase.git ?? []) { // Git commands run in the workspace during the session.
+  const result = spawnSync('git', ['-c', 'user.name=Fake', '-c', 'user.email=fake@example.invalid', ...command],
+    { encoding: 'utf8', windowsHide: true });
+  if (result.status !== 0) {
+    writeSync(2, 'fake ' + provider + ': git ' + command.join(' ') + ' failed: ' + result.stderr);
+    process.exit(3);
+  }
+}
 if ('set_status' in testCase) setStatus(testCase.set_status);
 if (testCase.remove_lock) unlinkSync('docs/.agent-runs/runner.lock');
 if (mode === 'custom') {
